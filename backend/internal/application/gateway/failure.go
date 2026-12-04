@@ -204,7 +204,13 @@ func newHTTPUpstreamFailure(status int, body []byte, accountID uint64, accountNa
 		// Unknown 403s share generic codes such as permission-denied, so the
 		// fingerprint also covers the message: only byte-identical denials from
 		// different accounts count toward unknownForbiddenFingerprintLimit.
-		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(upstreamMessage))))
+		// Without a parsed message the raw body stands in, so denials that differ
+		// only in other fields do not share a counter.
+		detail := strings.TrimSpace(upstreamMessage)
+		if detail == "" {
+			detail = strings.TrimSpace(string(body))
+		}
+		sum := sha256.Sum256([]byte(detail))
 		failure.Fingerprint += ":" + hex.EncodeToString(sum[:6])
 	}
 	return failure

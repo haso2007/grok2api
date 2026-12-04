@@ -501,4 +501,9 @@ func TestForbiddenFingerprintSeparatesMessages(t *testing.T) {
 	if first.Fingerprint == other.Fingerprint {
 		t.Fatalf("different 403 messages must not share a fingerprint: %q", first.Fingerprint)
 	}
+	rawOne := newHTTPUpstreamFailure(http.StatusForbidden, []byte(`{"code":"permission-denied","detail":"one"}`), 4, "d")
+	rawTwo := newHTTPUpstreamFailure(http.StatusForbidden, []byte(`{"code":"permission-denied","detail":"two"}`), 5, "e")
+	if rawOne.Fingerprint == rawTwo.Fingerprint {
+		t.Fatalf("403 bodies without a message must not share a fingerprint: %q", rawOne.Fingerprint)
+	}
 }

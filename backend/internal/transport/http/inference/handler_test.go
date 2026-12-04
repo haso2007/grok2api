@@ -1971,6 +1971,10 @@ func TestSafetyRejectionReachesClientAsForbidden(t *testing.T) {
 	if !ok || strings.Contains(message, "SAFETY_CHECK") {
 		t.Fatalf("safety fallback = %q, %v", message, ok)
 	}
+	message, ok = gateway.SafetyRejectionMessageFromBody(http.StatusForbidden, []byte(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request. check=SAFETY_CHECK_TYPE_INTERNAL_42"}`))
+	if !ok || message != "I'm sorry, I can't help with that request." {
+		t.Fatalf("refusal with diagnostics = %q, %v", message, ok)
+	}
 	if _, ok := gateway.SafetyRejectionMessageFromBody(http.StatusPaymentRequired, []byte(body)); ok {
 		t.Fatal("non-403 must not be a refusal")
 	}

@@ -101,6 +101,38 @@ func clientCredentialErrorCode(status int, upstreamCode string) string {
 	return "upstream_unavailable"
 }
 
+// SafetyRejectionClientCode is the client-facing error code of a request-level
+// content refusal; the client receives it with HTTP 403.
+const SafetyRejectionClientCode = "content_policy_violation"
+
+const safetyRejectionFallbackMessage = "上游按内容拒绝了该请求"
+
+// SafetyRejectionMessageFromBody reports whether an upstream 403 body is a
+// request-level content refusal and returns the message to show the client.
+func SafetyRejectionMessageFromBody(status int, body []byte) (string, bool) {
+	if status != http.StatusForbidden {
+		return "", false
+	}
+	failure := newHTTPUpstreamFailure(status, body, 0, "")
+	if !failure.SafetyRejection {
+		return "", false
+	}
+	return failure.PublicMessage, true
+}
+
+func safetyRejectionPublicMessage(upstreamMessage string) string {
+	message := strings.TrimSpace(upstreamMessage)
+	// Only the fixed refusal sentence is forwarded verbatim; other safety
+	// bodies may carry internal check identifiers.
+	if message == "" || !isModelRefusalText(strings.ToLower(message)) {
+		return safetyRejectionFallbackMessage
+	}
+	if runes := []rune(message); len(runes) > 300 {
+		message = string(runes[:300])
+	}
+	return message
+}
+
 func newHTTPUpstreamFailure(status int, body []byte, accountID uint64, accountName string) *UpstreamFailure {
 	upstreamCode, upstreamType, upstreamMessage := extractUpstreamErrorMetadata(body)
 	failure := &UpstreamFailure{
@@ -141,6 +173,7 @@ func newHTTPUpstreamFailure(status int, body []byte, accountID uint64, accountNa
 		// so SAFETY_CHECK_TYPE_* markers still match when they only appear in nested text.
 		if isSafetyRejection(metadataText) || isSafetyRejection(string(body)) {
 			failure.SafetyRejection = true
+			failure.PublicMessage = safetyRejectionPublicMessage(upstreamMessage)
 			break
 		}
 		if isRequestScopedForbidden(upstreamCode, metadataText) {

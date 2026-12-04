@@ -456,7 +456,12 @@ func (h *Handler) writeMediaResult(c *gin.Context, result *gateway.Result) {
 	defer func() { result.Finalize(gateway.Usage{}, "", errorCode) }()
 	if isUpstreamCredentialStatus(result.StatusCode) {
 		errorCode = "upstream_unavailable"
-		clientCode := readCredentialErrorCode(result.StatusCode, result.Body)
+		clientCode, refusal := readCredentialError(result.StatusCode, result.Body)
+		if refusal != "" {
+			errorCode = gateway.SafetyRejectionClientCode
+			writeOpenAIError(c, http.StatusForbidden, gateway.SafetyRejectionClientCode, refusal)
+			return
+		}
 		writeOpenAIError(c, http.StatusServiceUnavailable, clientCode, credentialErrorMessage(clientCode))
 		return
 	}
@@ -1253,7 +1258,16 @@ func (h *Handler) writeProtocolResult(c *gin.Context, result *gateway.Result, st
 	defer func() { result.Finalize(usage, responseID, errorCode) }()
 	if isUpstreamCredentialStatus(result.StatusCode) {
 		errorCode = "upstream_unavailable"
-		clientCode := readCredentialErrorCode(result.StatusCode, result.Body)
+		clientCode, refusal := readCredentialError(result.StatusCode, result.Body)
+		if refusal != "" {
+			errorCode = gateway.SafetyRejectionClientCode
+			if anthropic {
+				writeAnthropicError(c, http.StatusForbidden, "permission_error", refusal, gateway.SafetyRejectionClientCode)
+			} else {
+				writeOpenAIError(c, http.StatusForbidden, gateway.SafetyRejectionClientCode, refusal)
+			}
+			return
+		}
 		if anthropic {
 			writeAnthropicError(c, http.StatusServiceUnavailable, "overloaded_error", credentialErrorMessage(clientCode), clientCode)
 		} else {
@@ -2331,6 +2345,9 @@ func writeGatewayError(c *gin.Context, err error) {
 			status, message = http.StatusServiceUnavailable, credentialErrorMessage(code)
 		} else {
 			status, code, message = upstreamFailure.HTTPStatus, upstreamFailure.Code, upstreamFailure.PublicMessage
+			if upstreamFailure.SafetyRejection {
+				code = gateway.SafetyRejectionClientCode
+			}
 		}
 		if !isUpstreamCredentialStatus(upstreamFailure.HTTPStatus) && upstreamFailure.RetryAfter > 0 {
 			c.Header("Retry-After", strconv.FormatInt(max(1, int64(upstreamFailure.RetryAfter.Round(time.Second)/time.Second)), 10))
@@ -2375,6 +2392,9 @@ func writeGatewayAnthropicError(c *gin.Context, err error) {
 			status, errorType, message = http.StatusServiceUnavailable, "overloaded_error", credentialErrorMessage(clientCode)
 		} else {
 			status, message = upstreamFailure.HTTPStatus, upstreamFailure.PublicMessage
+			if upstreamFailure.SafetyRejection {
+				errorType, clientCode = "permission_error", gateway.SafetyRejectionClientCode
+			}
 			if upstreamFailure.Code == "upstream_header_timeout" {
 				errorType = "timeout_error"
 			}
@@ -2405,7 +2425,7 @@ func isUpstreamCredentialStatus(status int) bool {
 }
 
 func isSanitizedUpstreamAvailabilityFailure(failure *gateway.UpstreamFailure) bool {
-	return failure != nil && (isUpstreamCredentialStatus(failure.HTTPStatus) || failure.QuotaExhausted || failure.FreeQuotaExhausted)
+	return failure != nil && !failure.SafetyRejection && (isUpstreamCredentialStatus(failure.HTTPStatus) || failure.QuotaExhausted || failure.FreeQuotaExhausted)
 }
 
 func selectionErrorResponse(c *gin.Context, failure *gateway.SelectionUnavailableError) (int, string, string) {
@@ -2447,12 +2467,18 @@ func writeAnthropicError(c *gin.Context, status int, errorType, message string, 
 	c.AbortWithStatusJSON(status, gin.H{"type": "error", "error": errorPayload})
 }
 
-func readCredentialErrorCode(status int, source io.Reader) string {
+// readCredentialError returns the sanitized client code for an upstream
+// 401/402/403 body and, for a request-level content refusal, the message that
+// is returned to the client with HTTP 403 instead of a 503.
+func readCredentialError(status int, source io.Reader) (string, string) {
 	body, err := io.ReadAll(io.LimitReader(source, maxCredentialErrorInspectBytes+1))
 	if err != nil || len(body) > maxCredentialErrorInspectBytes {
-		return "upstream_unavailable"
+		return "upstream_unavailable", ""
 	}
-	return gateway.ClientCredentialErrorCodeFromBody(status, body)
+	if message, ok := gateway.SafetyRejectionMessageFromBody(status, body); ok {
+		return gateway.SafetyRejectionClientCode, message
+	}
+	return gateway.ClientCredentialErrorCodeFromBody(status, body), ""
 }
 
 func credentialErrorMessage(code string) string {

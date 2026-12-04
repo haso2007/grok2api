@@ -1954,3 +1954,24 @@ func TestEditAndExtendVideoRequestValidation(t *testing.T) {
 		t.Fatalf("extend bad duration status = %d body = %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSafetyRejectionReachesClientAsForbidden(t *testing.T) {
+	body := `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`
+	code, refusal := readCredentialError(http.StatusForbidden, strings.NewReader(body))
+	if code != gateway.SafetyRejectionClientCode || !strings.Contains(refusal, "can't help with that request") {
+		t.Fatalf("refusal body = %q, %q", code, refusal)
+	}
+	// Account-level 403 bodies stay sanitized.
+	code, refusal = readCredentialError(http.StatusForbidden, strings.NewReader(`{"code":"permission-denied","error":"secret account detail"}`))
+	if code != "permission-denied" || refusal != "" {
+		t.Fatalf("account 403 = %q, %q", code, refusal)
+	}
+	// Safety bodies without the fixed refusal sentence never leak upstream text.
+	message, ok := gateway.SafetyRejectionMessageFromBody(http.StatusForbidden, []byte(`{"code":"permission-denied","error":"blocked by SAFETY_CHECK_TYPE_INTERNAL_42"}`))
+	if !ok || strings.Contains(message, "SAFETY_CHECK") {
+		t.Fatalf("safety fallback = %q, %v", message, ok)
+	}
+	if _, ok := gateway.SafetyRejectionMessageFromBody(http.StatusPaymentRequired, []byte(body)); ok {
+		t.Fatal("non-403 must not be a refusal")
+	}
+}

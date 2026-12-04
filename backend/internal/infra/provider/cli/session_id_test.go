@@ -1,6 +1,10 @@
 package cli
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+)
 
 func TestGrokSessionIDEmptyWhenNoKey(t *testing.T) {
 	got, err := grokSessionID("")
@@ -41,5 +45,21 @@ func TestGrokConversationGroupIDMatchesGrokBuildDerivation(t *testing.T) {
 	}
 	if other := grokConversationGroupID("another-root"); other == got {
 		t.Fatalf("different roots must not share a group id: %q", other)
+	}
+}
+
+func TestGrokAgentIDIsStablePerAccount(t *testing.T) {
+	first := grokAgentID(account.Credential{ID: 1, UserID: "user-a"}, "fallback")
+	if first == "fallback" || first != grokAgentID(account.Credential{ID: 9, UserID: "user-a"}, "other") {
+		t.Fatalf("agent id must depend only on the account identity: %q", first)
+	}
+	if other := grokAgentID(account.Credential{ID: 1, UserID: "user-b"}, "fallback"); other == first {
+		t.Fatalf("different accounts share an agent id: %q", other)
+	}
+	if byID := grokAgentID(account.Credential{ID: 2}, "fallback"); byID == "fallback" || byID == grokAgentID(account.Credential{ID: 3}, "fallback") {
+		t.Fatalf("account id fallback = %q", byID)
+	}
+	if got := grokAgentID(account.Credential{}, "fallback"); got != "fallback" {
+		t.Fatalf("credential without identity = %q", got)
 	}
 }

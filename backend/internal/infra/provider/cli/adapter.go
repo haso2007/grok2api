@@ -81,8 +81,8 @@ func NewAdapter(cfg Config, cipher *security.Cipher) *Adapter {
 	cfg.StreamIdleTimeout = normalizeBuildStreamIdleTimeout(cfg.StreamIdleTimeout)
 	transport := newBuildDirectTransport(cfg.ResponseHeaderTimeout)
 	httpClient := &http.Client{Transport: transport}
-	// The official CLI uses a persistent machine identity. The gateway does not collect machine fingerprints;
-	// instead each backend process generates one random UUID for its lifetime as the Agent identity.
+	// The official CLI uses a persistent machine identity. Requests derive a stable Agent identity
+	// per account; this process-lifetime UUID is only the fallback for credentials without an identity.
 	agentID := uuid.NewString()
 	adapter := &Adapter{
 		cfg: cfg, http: httpClient, cipher: cipher, base: transport,
@@ -632,6 +632,8 @@ func (a *Adapter) doResponseRequest(ctx context.Context, request provider.Respon
 		return call
 	}
 	applyGrokTurnIndexHeader(req, request.GrokTurnIndex)
+	req.Header.Set("x-grok-doom-loop-check", grokDoomLoopCheck)
+	req.Header.Set("x-grok-exact-repetition-check", grokExactRepetitionCheck)
 	if request.TransientRetry > 0 {
 		req.Header.Set("x-grok-transient-retry", strconv.Itoa(request.TransientRetry))
 	}
@@ -1140,7 +1142,7 @@ func (a *Adapter) applyHeaders(req *http.Request, credential account.Credential,
 			return err
 		}
 		req.Header.Set("x-authenticateresponse", "authenticate-response")
-		req.Header.Set("x-grok-agent-id", a.agentID)
+		req.Header.Set("x-grok-agent-id", grokAgentID(credential, a.agentID))
 		if sessionID != "" {
 			req.Header.Set("x-grok-session-id", sessionID)
 			req.Header.Set("x-grok-conv-id", sessionID)
@@ -1191,6 +1193,27 @@ func grokSessionID(promptCacheKey string) (string, error) {
 		return parsed.String(), nil
 	}
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceURL, []byte("grok2api:session:"+key), 8).String(), nil
+}
+
+// Values the official CLI sends with every inference request.
+const (
+	grokDoomLoopCheck        = "1024"
+	grokExactRepetitionCheck = "64"
+)
+
+const grokAgentIDNamespace = "grok2api:build-agent:"
+
+// grokAgentID gives every account its own stable Agent identity, so accounts
+// behind one gateway are not presented upstream as a single CLI installation.
+func grokAgentID(credential account.Credential, fallback string) string {
+	identity := firstNonEmpty(strings.TrimSpace(credential.UserID), strings.TrimSpace(credential.SourceKey))
+	if identity == "" && credential.ID != 0 {
+		identity = "id:" + strconv.FormatUint(credential.ID, 10)
+	}
+	if identity == "" {
+		return fallback
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(grokAgentIDNamespace+identity)).String()
 }
 
 // grokConversationGroupIDNamespace mirrors xai-grok-shell `CONVERSATION_GROUP_NAMESPACE`.

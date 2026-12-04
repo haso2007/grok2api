@@ -324,13 +324,16 @@ func TestForwardResponseMatchesGrokBuildHeadersAndPreservesReasoning(t *testing.
 		}
 		requestUUID, requestErr := uuid.Parse(requestID)
 		agentUUID, agentErr := uuid.Parse(r.Header.Get("x-grok-agent-id"))
-		if requestErr != nil || requestUUID.Version() != uuid.Version(4) || agentErr != nil || agentUUID.Version() != uuid.Version(4) || sessionID != expectedSessionID || r.Header.Get("x-grok-conv-id") != sessionID || r.Header.Get("x-grok-conv-group-id") != grokConversationGroupID(sessionID) {
+		if requestErr != nil || requestUUID.Version() != uuid.Version(4) || agentErr != nil || agentUUID.Version() != uuid.Version(5) || sessionID != expectedSessionID || r.Header.Get("x-grok-conv-id") != sessionID || r.Header.Get("x-grok-conv-group-id") != grokConversationGroupID(sessionID) {
 			t.Fatalf("client identity headers = %#v", r.Header)
 		}
 		for _, legacy := range []string{"x-grok-client-surface", "x-grok-client-name", "x-grok-conversation-id", "x-grok-session-id-legacy", "x-grok-request-id"} {
 			if r.Header.Get(legacy) != "" {
 				t.Fatalf("legacy header %s = %q", legacy, r.Header.Get(legacy))
 			}
+		}
+		if r.Header.Get("x-grok-doom-loop-check") != "1024" || r.Header.Get("x-grok-exact-repetition-check") != "64" {
+			t.Fatalf("loop check headers = %#v", r.Header)
 		}
 		if r.Header.Get("x-grok-user-id") != "user-123" || r.Header.Get("x-grok-turn-idx") != "7" || r.Header.Get("x-userid") != "" || r.Header.Get("Accept-Encoding") != "gzip" || len(r.Header.Get("traceparent")) != 55 {
 			t.Fatalf("protocol headers = %#v", r.Header)
@@ -950,8 +953,14 @@ func TestInferenceIdentityIsConversationScopedNotAccountScoped(t *testing.T) {
 	first := build(1, "conversation-a")
 	second := build(2, "conversation-a")
 	third := build(1, "conversation-b")
-	if first.Get("x-grok-agent-id") != second.Get("x-grok-agent-id") || first.Get("x-grok-session-id") != second.Get("x-grok-session-id") {
+	if first.Get("x-grok-session-id") != second.Get("x-grok-session-id") {
 		t.Fatalf("same conversation identity changed across accounts: first=%#v second=%#v", first, second)
+	}
+	if first.Get("x-grok-agent-id") == second.Get("x-grok-agent-id") {
+		t.Fatalf("accounts share one agent id: %q", first.Get("x-grok-agent-id"))
+	}
+	if first.Get("x-grok-agent-id") != third.Get("x-grok-agent-id") {
+		t.Fatalf("agent id changed for the same account: first=%q third=%q", first.Get("x-grok-agent-id"), third.Get("x-grok-agent-id"))
 	}
 	if first.Get("x-grok-req-id") == second.Get("x-grok-req-id") {
 		t.Fatalf("request ID was reused: %q", first.Get("x-grok-req-id"))

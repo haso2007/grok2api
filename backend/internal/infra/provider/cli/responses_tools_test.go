@@ -601,3 +601,60 @@ func TestResponsesCompatibilityRestoresNamespaceAndToolSearchStream(t *testing.T
 		}
 	}
 }
+
+func TestNormalizeResponsesRequestTreatsCodexYieldTimeAsInteger(t *testing.T) {
+	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
+		"model":"public","input":"run",
+		"tools":[{"type":"function","name":"exec_command","parameters":{
+			"type":"object",
+			"properties":{"cmd":{"type":"string"},"yield_time_ms":{"type":"number"}},
+			"required":["cmd"]
+		}}]
+	}`), "grok-4.6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compatibility == nil || !strings.Contains(compatibility.warningHeader(), "function_parameters_integer_normalized") {
+		t.Fatalf("compatibility = %#v", compatibility)
+	}
+	var payload struct {
+		Tools []map[string]any `json:"tools"`
+	}
+	if err := json.Unmarshal(normalized, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Tools) != 1 {
+		t.Fatalf("tools = %#v", payload.Tools)
+	}
+	parameters, ok := payload.Tools[0]["parameters"].(map[string]any)
+	if !ok {
+		t.Fatalf("parameters = %#v", payload.Tools[0]["parameters"])
+	}
+	properties, ok := parameters["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("properties = %#v", parameters["properties"])
+	}
+	yield, ok := properties["yield_time_ms"].(map[string]any)
+	if !ok || yield["type"] != "integer" {
+		t.Fatalf("yield_time_ms = %#v", properties["yield_time_ms"])
+	}
+	stream := strings.Join([]string{
+		`event: response.output_item.added`,
+		`data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"exec_command","arguments":""}}`,
+		``,
+		`event: response.function_call_arguments.done`,
+		`data: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"yield_time_ms\":120000.0}"}`,
+		``,
+		`event: response.output_item.done`,
+		`data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"exec_command","arguments":"{\"yield_time_ms\":120000.0}"}}`,
+		``,
+	}, "\n")
+	converted, err := io.ReadAll(compatibility.normalizeResponseStream(io.NopCloser(strings.NewReader(stream))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(converted)
+	if !strings.Contains(text, `yield_time_ms\":120000`) || strings.Contains(text, "120000.0") {
+		t.Fatalf("stream arguments were not normalized:\n%s", text)
+	}
+}

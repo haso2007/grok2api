@@ -275,3 +275,17 @@ func TestResponsesIntegerArgumentsBufferOverflowFallsBackToStreaming(t *testing.
 		t.Fatal("overflow did not release the buffered arguments")
 	}
 }
+
+func TestNormalizeFunctionArgumentsRepairsCodexPTYFields(t *testing.T) {
+	schema := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"cmd": map[string]any{"type": "string"}},
+		"additionalProperties": false,
+	}
+	arguments := `{"session_id":11751.0,"yield_time_ms":60000.0,"max_output_tokens":10000.0}`
+	normalized, changed := normalizeFunctionArguments(arguments, schema)
+	want := `{"max_output_tokens":10000,"session_id":11751,"yield_time_ms":60000}`
+	if !changed || normalized != want {
+		t.Fatalf("normalized = %q changed=%v, want %q", normalized, changed, want)
+	}
+}

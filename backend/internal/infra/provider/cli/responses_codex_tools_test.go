@@ -404,7 +404,7 @@ func TestNativeBuildHistoryItemsArePreservedAndSanitized(t *testing.T) {
 	}
 }
 
-func TestReasoningWithoutEncryptedContentBecomesPortableSummary(t *testing.T) {
+func TestReasoningWithoutEncryptedContentBecomesDeveloperContext(t *testing.T) {
 	normalized, _, err := normalizeResponsesRequest([]byte(`{
 		"model":"public","input":[
 			{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"who am I"}],"content":null,"encrypted_content":null,"internal_chat_message_metadata_passthrough":{"turn_id":"t1"}},
@@ -421,10 +421,14 @@ func TestReasoningWithoutEncryptedContentBecomesPortableSummary(t *testing.T) {
 	}
 	items := request["input"].([]any)
 	first := items[0].(map[string]any)
-	if first["type"] != "message" || first["role"] != "assistant" {
-		t.Fatalf("unencrypted reasoning should become portable summary, got %#v", first)
+	if first["type"] != "message" || first["role"] != "developer" {
+		t.Fatalf("unencrypted reasoning should become developer context, got %#v", first)
 	}
-	text := first["content"].(string)
+	content, _ := first["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("developer context content = %#v", first["content"])
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
 	if !strings.Contains(text, "who am I") || strings.Contains(text, "omitted") {
 		t.Fatalf("portable reasoning text = %q", text)
 	}

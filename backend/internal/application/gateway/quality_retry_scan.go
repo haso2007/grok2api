@@ -43,6 +43,7 @@ type qualityScanState struct {
 	hasToolCall                     bool
 	zeroReasoningFinal              bool
 	toolLoop                        bool
+	repeatContinuation              bool
 	summaryRequest                  bool
 	chatProtocol                    bool
 	onFirstDelta                    func(time.Time)
@@ -167,26 +168,27 @@ func (s *qualityScanState) signals() QualityStreamSignals {
 		flushMS = time.Since(s.firstVisibleAt).Milliseconds()
 	}
 	return QualityStreamSignals{
-		HasThinking:           hasThinking,
-		HasReasoningDelta:     s.hasThinking,
-		PlaintextThinking:     s.hasThinking,
-		ReasoningStarted:      s.reasoningStarted || hasThinking,
-		VisibleTokens:         visible,
-		ReasoningTokens:       reasoningTokens,
-		OutputTokens:          output,
-		EncryptedBytes:        s.encryptedBytes,
-		EncryptedFloor:        floor,
-		UsageReported:         s.usage.Reported,
-		FirstVisible:          firstVisible,
-		VisibleFlushMS:        flushMS,
-		Terminal:              s.terminal,
-		HoldExpired:           s.holdExpired,
-		HasToolCall:           s.hasToolCall,
-		ZeroReasoningFinal:    s.zeroReasoningFinal,
-		Completed:             s.completed,
-		ToolLoop:              s.toolLoop,
-		SummaryRequest:        s.summaryRequest,
-		ChatProtocol:          s.chatProtocol,
+		HasThinking:        hasThinking,
+		HasReasoningDelta:  s.hasThinking,
+		PlaintextThinking:  s.hasThinking,
+		ReasoningStarted:   s.reasoningStarted || hasThinking,
+		VisibleTokens:      visible,
+		ReasoningTokens:    reasoningTokens,
+		OutputTokens:       output,
+		EncryptedBytes:     s.encryptedBytes,
+		EncryptedFloor:     floor,
+		UsageReported:      s.usage.Reported,
+		FirstVisible:       firstVisible,
+		VisibleFlushMS:     flushMS,
+		Terminal:           s.terminal,
+		HoldExpired:        s.holdExpired,
+		HasToolCall:        s.hasToolCall,
+		ZeroReasoningFinal: s.zeroReasoningFinal,
+		Completed:          s.completed,
+		ToolLoop:           s.toolLoop,
+		RepeatContinuation: s.repeatContinuation,
+		SummaryRequest:     s.summaryRequest,
+		ChatProtocol:       s.chatProtocol,
 	}
 }
 
@@ -562,6 +564,7 @@ func (state *qualityScanState) notifyVerdict() {
 type qualityPeekFlags struct {
 	ZeroReasoningFinal bool
 	ToolLoop           bool
+	RepeatContinuation bool
 	SummaryRequest     bool
 	ChatProtocol       bool
 	// ObserveFirstDelta reports when the first upstream generation delta is
@@ -587,6 +590,7 @@ func peekQualityStreamWithFlag(ctx context.Context, body io.ReadCloser, protocol
 		encryptedBytesPerReasoningToken: cfg.EncryptedBytesPerReasoningToken,
 		zeroReasoningFinal:              flags.ZeroReasoningFinal,
 		toolLoop:                        flags.ToolLoop,
+		repeatContinuation:              flags.RepeatContinuation,
 		summaryRequest:                  flags.SummaryRequest,
 		chatProtocol:                    flags.ChatProtocol,
 		onFirstDelta:                    flags.ObserveFirstDelta,

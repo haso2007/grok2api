@@ -84,6 +84,15 @@ func normalizeArgumentValue(value any, schema, root map[string]any, depth int) (
 				property = additional
 			}
 			if property == nil {
+				// Codex declares some PTY fields only in its Rust decoder, not
+				// in the tool schema. Repair the known integer fields by name
+				// so 11751.0 is emitted as 11751 and the client does not loop.
+				if number, ok := item.(json.Number); ok && codexIntegerArgument(key) {
+					if normalized, ok := normalizeIntegralNumber(number); ok {
+						typed[key] = normalized
+						changed = true
+					}
+				}
 				continue
 			}
 			normalized, current := normalizeArgumentValue(item, property, root, depth+1)
@@ -132,6 +141,19 @@ func schemaRequiresInteger(schema map[string]any) bool {
 	default:
 		return false
 	}
+}
+
+// codexIntegerArgumentNames lists Codex PTY fields whose Rust decoder expects
+// an integer even when the tool schema declares number or omits the field.
+var codexIntegerArgumentNames = []string{"session_id", "yield_time_ms", "max_output_tokens"}
+
+func codexIntegerArgument(name string) bool {
+	for _, candidate := range codexIntegerArgumentNames {
+		if name == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeIntegralNumber(number json.Number) (json.Number, bool) {

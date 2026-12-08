@@ -142,6 +142,131 @@ func TestPeekQualityStreamReportsVerdictSignals(t *testing.T) {
 	}
 }
 
+func TestPeekQualityStreamWithholdsRepeatStuckTail(t *testing.T) {
+	t.Parallel()
+	body := io.NopCloser(strings.NewReader(sse(
+		`data: {"type":"response.output_text.delta","delta":"`+strings.Repeat("word ", 60)+`"}`,
+		`data: {"type":"response.completed","response":{"usage":{"output_tokens":60,"output_tokens_details":{"reasoning_tokens":0}}}}`,
+	)))
+	flags := qualityPeekFlags{ToolLoop: true, RepeatContinuation: true}
+	replay, verdict, _, _, err := peekQualityStreamWithFlag(context.Background(), body, qualityProtocolResponses, QualityRetryRuntime{MinOutputTokens: 8, HoldTimeout: time.Second}, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	if verdict != QualityWithhold {
+		t.Fatalf("verdict = %s, want %s", verdict, QualityWithhold)
+	}
+}
+
+func TestQualityRepeatContinuationPayload(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		body      string
+		operation audit.Operation
+		want      bool
+	}{
+		{
+			name:      "same user text with text-only assistant turn",
+			operation: audit.OperationResponses,
+			body:      `{"input":[{"role":"user","content":"继续查，别停"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"我改用浏览器自己的网络发一次向量请求"}]},{"role":"user","content":"继续查，别停"}]}`,
+			want:      true,
+		},
+		{
+			name:      "system reminder wrapper still matches",
+			operation: audit.OperationResponses,
+			body:      `{"input":[{"role":"user","content":"继续查，别停<system-reminder>new context</system-reminder>"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"will do"}]},{"role":"user","content":"继续查，别停"}]}`,
+			want:      true,
+		},
+		{
+			name:      "tool call between repeats",
+			operation: audit.OperationResponses,
+			body:      `{"input":[{"role":"user","content":"继续查，别停"},{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"role":"user","content":"继续查，别停"}]}`,
+			want:      false,
+		},
+		{
+			name:      "different user texts",
+			operation: audit.OperationResponses,
+			body:      `{"input":[{"role":"user","content":"继续查"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]},{"role":"user","content":"换一个方向"}]}`,
+			want:      false,
+		},
+		{
+			name:      "last item is not a user message",
+			operation: audit.OperationResponses,
+			body:      `{"input":[{"role":"user","content":"继续查，别停"},{"role":"user","content":"继续查，别停"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`,
+			want:      false,
+		},
+		{
+			name:      "chat operation is ignored",
+			operation: audit.OperationChat,
+			body:      `{"input":[{"role":"user","content":"继续查，别停"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]},{"role":"user","content":"继续查，别停"}]}`,
+			want:      false,
+		},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(test.body), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := qualityRepeatContinuationPayload(payload, test.operation); got != test.want {
+				t.Fatalf("qualityRepeatContinuationPayload() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestQualityShortContinuationPayload(t *testing.T) {
+	t.Parallel()
+	body := func(assistant, user string) []byte {
+		payload := map[string]any{"input": []any{
+			map[string]any{"role": "user", "content": "开始"},
+			map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": assistant}}},
+			map[string]any{"role": "user", "content": user},
+		}}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	shortPlan := strings.Repeat("这是一段计划说明。", 5)
+	plan := strings.Repeat("这是一段计划说明。", 30)
+	longPlan := strings.Repeat("这是一段计划说明。", 60)
+	longUser := strings.Repeat("继续", 50)
+	tests := []struct {
+		name string
+		body []byte
+		want bool
+	}{
+		{name: "short follow-up after a short text-only turn", body: body(plan, "？继续"), want: true},
+		{name: "assistant turn too short", body: body(shortPlan, "？继续"), want: false},
+		{name: "assistant turn too long", body: body(longPlan, "？继续"), want: false},
+		{name: "user follow-up too long", body: body(plan, longUser), want: false},
+		{
+			name: "tool call between the turns",
+			body: []byte(`{"input":[{"role":"user","content":"开始"},{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"role":"user","content":"？继续"}]}`),
+			want: false,
+		},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]any
+			if err := json.Unmarshal(test.body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := qualityShortContinuationPayload(payload, audit.OperationResponses); got != test.want {
+				t.Fatalf("qualityShortContinuationPayload() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestClassifyQualityHold(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -161,6 +286,13 @@ func TestClassifyQualityHold(t *testing.T) {
 		{name: "tool loop hold expiry with enough waits", sig: QualityStreamSignals{ToolLoop: true, VisibleTokens: 64, HoldExpired: true}, want: QualityWait},
 		{name: "tool loop terminal text without call withholds", sig: QualityStreamSignals{ToolLoop: true, VisibleTokens: 64, Terminal: true}, want: QualityWithhold},
 		{name: "tool loop completed tool call delivers", sig: QualityStreamSignals{ToolLoop: true, HasToolCall: true, VisibleTokens: 64, Terminal: true, Completed: true}, want: QualityDeliver},
+		{name: "tool loop completed short text delivers", sig: QualityStreamSignals{ToolLoop: true, VisibleTokens: 81, OutputTokens: 81, Terminal: true, Completed: true}, want: QualityDeliver},
+		{name: "repeat stuck text withholds", sig: QualityStreamSignals{ToolLoop: true, RepeatContinuation: true, VisibleTokens: 26, OutputTokens: 113, Terminal: true, Completed: true}, want: QualityWithhold},
+		{name: "repeat stuck long output delivers", sig: QualityStreamSignals{ToolLoop: true, RepeatContinuation: true, VisibleTokens: 40, OutputTokens: 200, Terminal: true, Completed: true}, want: QualityDeliver},
+		{name: "repeat stuck with tool call delivers", sig: QualityStreamSignals{ToolLoop: true, RepeatContinuation: true, HasToolCall: true, VisibleTokens: 60, Terminal: true, Completed: true}, want: QualityDeliver},
+		{name: "repeat stuck with thinking delivers", sig: QualityStreamSignals{ToolLoop: true, RepeatContinuation: true, HasThinking: true, PlaintextThinking: true, HasReasoningDelta: true, VisibleTokens: 60, Terminal: true, Completed: true}, want: QualityDeliver},
+		{name: "tool loop completed text above cap withholds", sig: QualityStreamSignals{ToolLoop: true, VisibleTokens: 121, OutputTokens: 121, Terminal: true, Completed: true}, want: QualityWithhold},
+		{name: "tool loop incomplete text withholds", sig: QualityStreamSignals{ToolLoop: true, VisibleTokens: 64, OutputTokens: 64, Terminal: true}, want: QualityWithhold},
 		{name: "non agent completed tool call withholds", sig: QualityStreamSignals{HasToolCall: true, VisibleTokens: 64, Terminal: true, Completed: true}, want: QualityWithhold},
 		{name: "client summary completed text delivers", sig: QualityStreamSignals{SummaryRequest: true, VisibleTokens: 120, OutputTokens: 400, Terminal: true, Completed: true}, want: QualityDeliver},
 		{name: "client summary midstream waits", sig: QualityStreamSignals{SummaryRequest: true, VisibleTokens: 120}, want: QualityWait},
@@ -532,6 +664,47 @@ func TestDecideQualityRetryLastWithholdIsMaxAttemptsMinusOne(t *testing.T) {
 				t.Fatalf("pre-last should retry max=%d index=%d got %s", maxAttempts, last-1, got)
 			}
 		}
+	}
+}
+
+func TestStalledShortTextCandidate(t *testing.T) {
+	t.Parallel()
+	live := QualityStreamSignals{VisibleTokens: 8, FirstVisible: true}
+	if !qualityStalledShortTextCandidate(live) {
+		t.Fatal("unfinished 8 visible tokens with no reported output must fail on the first account")
+	}
+	if CommitQualityHold(QualityWithhold, 0, 6, false, qualityRetryFailClosed).Action != QualityActionReject {
+		t.Fatal("first withhold must reject when no next account remains")
+	}
+	if ClassifyQualityHold(QualityStreamSignals{VisibleTokens: 7, FirstVisible: true}, 8) != QualityWait {
+		t.Fatal("7 visible tokens stay below the withhold threshold")
+	}
+	kept := []QualityStreamSignals{
+		{VisibleTokens: 33, FirstVisible: true},
+		{VisibleTokens: 8, OutputTokens: 8, FirstVisible: true},
+		{VisibleTokens: 8, Completed: true, FirstVisible: true},
+		{VisibleTokens: 8, ToolLoop: true, FirstVisible: true},
+		{VisibleTokens: 8, HasToolCall: true, FirstVisible: true},
+		{VisibleTokens: 8, ReasoningTokens: 80, FirstVisible: true},
+	}
+	for i, sig := range kept {
+		if qualityStalledShortTextCandidate(sig) {
+			t.Fatalf("case %d must keep its existing retry: %+v", i, sig)
+		}
+	}
+}
+
+func TestRepeatStuckFailsClosedWithoutRetry(t *testing.T) {
+	t.Parallel()
+	sig := QualityStreamSignals{ToolLoop: true, RepeatContinuation: true, VisibleTokens: 26, OutputTokens: 65, Terminal: true, Completed: true}
+	if !qualityRepeatStuckCandidate(sig) {
+		t.Fatal("65 token repeat must be a stuck candidate")
+	}
+	// The attempt loop forces hasNextAccount=false for this shape, so the first
+	// withhold rejects instead of rotating through six accounts.
+	commit := CommitQualityHold(QualityWithhold, 0, 6, false, qualityRetryFailClosed)
+	if commit.Action != QualityActionReject {
+		t.Fatalf("action = %s, want %s", commit.Action, QualityActionReject)
 	}
 }
 

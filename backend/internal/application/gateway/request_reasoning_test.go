@@ -5,46 +5,81 @@ import (
 	"testing"
 )
 
-func TestStripClientReasoningItems(t *testing.T) {
+func TestSanitizeClientReasoningItems(t *testing.T) {
 	t.Parallel()
-	body := []byte(`{"model":"grok-4.6","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"reasoning","id":"rs_1","encrypted_content":"cipher"},{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}`)
-	stripped, removed := stripClientReasoningItems(body)
-	if removed != 1 {
-		t.Fatalf("removed = %d, want 1", removed)
+	tests := []struct {
+		name         string
+		body         string
+		wantDropped  int
+		wantInputLen int
+	}{
+		{
+			name:         "reasoning among other items is dropped",
+			body:         `{"model":"grok-4.6","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"reasoning","id":"rs_1","encrypted_content":"cipher","content":null,"summary":[{"type":"summary_text","text":"plan the next step"}]},{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}`,
+			wantDropped:  1,
+			wantInputLen: 3,
+		},
+		{
+			name:         "reasoning only is dropped",
+			body:         `{"model":"grok-4.6","input":[{"type":"reasoning","id":"rs_1","encrypted_content":"cipher","summary":[{"type":"summary_text","text":"keep me"}]}]}`,
+			wantDropped:  1,
+			wantInputLen: 0,
+		},
+		{
+			name:         "reasoning with user message keeps the message",
+			body:         `{"model":"grok-4.6","input":[{"type":"reasoning","encrypted_content":"cipher"},{"role":"user","content":"hi"}]}`,
+			wantDropped:  1,
+			wantInputLen: 1,
+		},
 	}
-	var payload struct {
-		Input []map[string]any `json:"input"`
-	}
-	if err := json.Unmarshal(stripped, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if len(payload.Input) != 3 {
-		t.Fatalf("input len = %d, want 3", len(payload.Input))
-	}
-	for _, item := range payload.Input {
-		if item["type"] == "reasoning" {
-			t.Fatal("reasoning item survived the strip")
-		}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			sanitized, dropped := sanitizeClientReasoningItems([]byte(test.body))
+			if dropped != test.wantDropped {
+				t.Fatalf("dropped=%d, want %d", dropped, test.wantDropped)
+			}
+			input := decodeReasoningInput(t, sanitized)
+			if len(input) != test.wantInputLen {
+				t.Fatalf("input len = %d, want %d", len(input), test.wantInputLen)
+			}
+			for _, item := range input {
+				if item["type"] == "reasoning" {
+					t.Fatalf("reasoning item survived: %#v", item)
+				}
+			}
+		})
 	}
 }
 
-func TestStripClientReasoningItemsNoop(t *testing.T) {
+func TestSanitizeClientReasoningItemsNoop(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"model":"grok-4.6","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
-	stripped, removed := stripClientReasoningItems(body)
-	if removed != 0 {
-		t.Fatalf("removed = %d, want 0", removed)
+	sanitized, dropped := sanitizeClientReasoningItems(body)
+	if dropped != 0 {
+		t.Fatalf("dropped=%d, want 0", dropped)
 	}
-	if string(stripped) != string(body) {
+	if string(sanitized) != string(body) {
 		t.Fatal("body changed without reasoning items")
 	}
 }
 
-func TestStripClientReasoningItemsMalformedBody(t *testing.T) {
+func TestSanitizeClientReasoningItemsMalformedBody(t *testing.T) {
 	t.Parallel()
 	body := []byte(`not-json`)
-	stripped, removed := stripClientReasoningItems(body)
-	if removed != 0 || string(stripped) != string(body) {
-		t.Fatalf("removed = %d, body = %q", removed, string(stripped))
+	sanitized, dropped := sanitizeClientReasoningItems(body)
+	if dropped != 0 || string(sanitized) != string(body) {
+		t.Fatalf("dropped=%d body=%q", dropped, string(sanitized))
 	}
+}
+
+func decodeReasoningInput(t *testing.T, body []byte) []map[string]any {
+	t.Helper()
+	var payload struct {
+		Input []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload.Input
 }

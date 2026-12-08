@@ -5,13 +5,15 @@ import (
 	"strings"
 )
 
-// stripClientReasoningItems removes every client-replayed reasoning item from
-// a native Responses request. Encrypted reasoning is only decryptable by the
-// account that produced it; after account rotation xAI silently answers without
-// thinking instead of rejecting the request, so unverified opaque reasoning
-// must not be forwarded. The server-side replay cache can still inject items
-// that belong to the serving account after this strip.
-func stripClientReasoningItems(body []byte) ([]byte, int) {
+// sanitizeClientReasoningItems removes client-replayed reasoning items from a
+// Build Responses or Compaction request. Build encrypted reasoning is scoped to
+// the account that produced it: a foreign item is silently ignored upstream,
+// and its summary is not a portable substitute. The account-scoped reasoning
+// replay cache injects the current account's own items, so the client copy is
+// dropped instead of rewritten. Converting the summary into an assistant
+// message was tried and removed because grok-4.6 imitates that message and
+// emits "Prior model reasoning summary:" as its answer.
+func sanitizeClientReasoningItems(body []byte) (sanitized []byte, dropped int) {
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(body, &payload) != nil {
 		return body, 0
@@ -25,18 +27,17 @@ func stripClientReasoningItems(body []byte) ([]byte, int) {
 		return body, 0
 	}
 	filtered := make([]json.RawMessage, 0, len(input))
-	removed := 0
 	for _, item := range input {
 		var typed struct {
 			Type string `json:"type"`
 		}
 		if json.Unmarshal(item, &typed) == nil && strings.EqualFold(strings.TrimSpace(typed.Type), "reasoning") {
-			removed++
+			dropped++
 			continue
 		}
 		filtered = append(filtered, item)
 	}
-	if removed == 0 {
+	if dropped == 0 {
 		return body, 0
 	}
 	encoded, err := json.Marshal(filtered)
@@ -48,5 +49,5 @@ func stripClientReasoningItems(body []byte) ([]byte, int) {
 	if err != nil {
 		return body, 0
 	}
-	return updated, removed
+	return updated, dropped
 }

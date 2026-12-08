@@ -1019,10 +1019,18 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	qualityHoldEnabled := shouldHoldQualityStreamWithFacts(input, ownership, route, operation, holdCfg, qualityFacts)
 	zeroReasoningFinal := qualityHoldEnabled && qualityFacts.toolResultFinal
 	agentToolLoop := qualityHoldEnabled && qualityFacts.toolLoop
+	agentRepeatContinuation := qualityHoldEnabled && qualityFacts.repeatContinuation
+	// A repeated continuation that still produced text instead of a tool call
+	// cannot resume by itself; tell the client to shrink the context or switch
+	// models instead of the generic missing-reasoning message.
+	qualityFailureMessage := "上游响应缺少推理"
+	if agentRepeatContinuation {
+		qualityFailureMessage = "上游模型未执行工具调用，建议压缩上下文或更换模型"
+	}
 	if route.Provider == accountdomain.ProviderBuild && (operation == audit.OperationResponses || operation == audit.OperationCompaction) {
-		if stripped, removed := stripClientReasoningItems(input.Body); removed > 0 {
-			input.Body = stripped
-			s.logger.Info("client_reasoning_items_stripped", "request_id", input.RequestID, "model", input.PublicModel, "count", removed)
+		if sanitized, dropped := sanitizeClientReasoningItems(input.Body); dropped > 0 {
+			input.Body = sanitized
+			s.logger.Info("client_reasoning_items_stripped", "request_id", input.RequestID, "model", input.PublicModel, "dropped", dropped, "count", dropped)
 		}
 	}
 	qualityCrossAccountReplay := canReplayQualityHoldAcrossAccountsWithFacts(input, ownership, qualityFacts)
@@ -1630,6 +1638,7 @@ attemptLoop:
 				replay, verdict, peekUsage, _, peekErr := peekQualityStreamWithFlag(ctx, response.Body, qualityProtocolForOperation(operation), holdCfg, qualityPeekFlags{
 					ZeroReasoningFinal: zeroReasoningFinal,
 					ToolLoop:           agentToolLoop,
+					RepeatContinuation: agentRepeatContinuation,
 					SummaryRequest:     qualityFacts.summaryRequest,
 					ChatProtocol:       qualityFacts.chatProtocol,
 					ObserveFirstDelta:  func(at time.Time) { attemptFirstDelta = at },
@@ -1670,7 +1679,11 @@ attemptLoop:
 					continue
 				}
 				response.Body = replay
-				hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
+				// A repeated continuation degrades on every account: the same long
+				// history produced the same short answer six times. Failing on the
+				// first hit keeps the session on this account instead of turning one
+				// reply into an 80 second 503.
+				hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts && !qualityRepeatStuckCandidate(attemptSignals) && !qualityStalledShortTextCandidate(attemptSignals)
 				if hasNextAccount {
 					hasNextAccount = selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted)
 				}
@@ -1701,6 +1714,7 @@ attemptLoop:
 						"hold_expired", attemptSignals.HoldExpired,
 						"usage_reported", attemptSignals.UsageReported,
 						"tool_loop", agentToolLoop,
+						"repeat_continuation", agentRepeatContinuation,
 						"summary_request", attemptSignals.SummaryRequest,
 						"chat_protocol", attemptSignals.ChatProtocol,
 					)
@@ -1708,9 +1722,11 @@ attemptLoop:
 					autoDisable := holdCfg.AutoDisable
 					// Usage not reported yet (logged as output_tokens=0) is the
 					// empty/short-hold path, not a confirmed 128k missing-thinking
-					// dump. Use idle cooldown so one TUI turn does not 1.5h-burn
-					// five accounts, and do not auto-disable on that path.
-					if peekUsage.OutputTokens == 0 && peekUsage.ReasoningTokens == 0 {
+					// dump. A repeated continuation is context-shaped: the same long
+					// history can degrade on any account. Both use the short idle
+					// cooldown so one turn does not burn several accounts for 12h,
+					// and neither auto-disables.
+					if (peekUsage.OutputTokens == 0 && peekUsage.ReasoningTokens == 0) || agentRepeatContinuation {
 						cooldown = holdCfg.IdleAccountCooldown
 						if cooldown <= 0 {
 							cooldown = qualityIdleAccountCooldown
@@ -1738,7 +1754,7 @@ attemptLoop:
 					lastErr = errQualityDegraded
 					lastFailure = &UpstreamFailure{
 						HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
-						PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
+						PublicMessage: qualityFailureMessage, AccountID: credential.ID, AccountName: credential.Name,
 						Cause: errQualityDegraded,
 					}
 					s.logger.Info("quality_degraded_retry", "request_id", input.RequestID, "account_id", credential.ID, "quality_attempt", qualityAccountAttempts, "output_tokens", peekUsage.OutputTokens)
@@ -1749,7 +1765,7 @@ attemptLoop:
 					lastErr = errQualityDegraded
 					lastFailure = &UpstreamFailure{
 						HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
-						PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
+						PublicMessage: qualityFailureMessage, AccountID: credential.ID, AccountName: credential.Name,
 						Cause: errQualityDegraded,
 					}
 					s.logger.Info("quality_degraded_rejected", "request_id", input.RequestID, "account_id", credential.ID)

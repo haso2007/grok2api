@@ -17,11 +17,10 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 )
 
-func TestStripReasoningEncryptedContentPreservesOnlyPortableHistory(t *testing.T) {
+func TestStripReasoningEncryptedContentReplacesReasoningWithDeveloperContext(t *testing.T) {
 	body := []byte(`{
 		"input":[
 			{"type":"reasoning","id":"rs_empty","status":"completed","summary":[],"encrypted_content":"opaque-empty"},
-			{"type":"reasoning","summary":[{"type":"summary_text","text":""}],"encrypted_content":"opaque-blank"},
 			{"type":"reasoning","id":"rs_summary","status":"completed","summary":[{"type":"summary_text","text":"readable"}],"encrypted_content":"opaque-summary"},
 			{"type":"compaction","id":"cmp_1","encrypted_content":"opaque-compaction"},
 			{"type":"message","role":"assistant","content":"answer","encrypted_content":"message-value"},
@@ -38,23 +37,26 @@ func TestStripReasoningEncryptedContentPreservesOnlyPortableHistory(t *testing.T
 	if json.Unmarshal(downgraded, &payload) != nil || len(payload.Input) != 4 {
 		t.Fatalf("downgraded = %s, len=%d", downgraded, len(payload.Input))
 	}
-	summary := payload.Input[0]
-	if summary["type"] != "message" || summary["role"] != "assistant" {
-		t.Fatalf("readable reasoning = %#v", summary)
+	contextMessage := payload.Input[0]
+	if contextMessage["type"] != "message" || contextMessage["role"] != "developer" {
+		t.Fatalf("readable reasoning = %#v", contextMessage)
 	}
-	summaryText, _ := summary["content"].(string)
-	if !strings.Contains(summaryText, "readable") || strings.Contains(summaryText, "omitted") {
-		t.Fatalf("readable reasoning text = %q", summaryText)
+	if !strings.Contains(string(downgraded), "readable") {
+		t.Fatalf("readable summary missing: %s", downgraded)
 	}
-	compaction := payload.Input[1]
-	if compaction["type"] != "compaction" || compaction["encrypted_content"] != "opaque-compaction" {
-		t.Fatalf("compaction item was rewritten: %#v", compaction)
+	if payload.Input[1]["type"] != "compaction" || payload.Input[1]["encrypted_content"] != "opaque-compaction" {
+		t.Fatalf("compaction item was rewritten: %#v", payload.Input[1])
 	}
 	if payload.Input[2]["encrypted_content"] != "message-value" {
 		t.Fatalf("non-reasoning encrypted content changed: %#v", payload.Input[2])
 	}
 	if payload.Input[3]["role"] != "user" {
 		t.Fatalf("user message changed: %#v", payload.Input[3])
+	}
+	for _, item := range payload.Input {
+		if item["type"] == "reasoning" {
+			t.Fatalf("reasoning item survived: %#v", item)
+		}
 	}
 }
 

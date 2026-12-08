@@ -190,7 +190,7 @@ func (c *responsesToolCompatibility) normalizeTool(raw any, namespace string, cl
 				c.addWarning("view_image_name_normalized")
 			}
 		}
-		if parameters, exists := tool["parameters"]; exists && schemaContainsInteger(parameters) {
+		if parameters, exists := converted["parameters"]; exists && schemaContainsInteger(parameters) {
 			c.functionSchemas[alias] = cloneJSONValue(parameters)
 		}
 		converted["name"] = alias
@@ -322,9 +322,39 @@ func (c *responsesToolCompatibility) applyBuildFunctionParameterCompatibility(co
 			c.addWarning("function_parameters_root_normalized")
 		}
 	}
+	if normalizeCodexIntegerArguments(converted["parameters"]) {
+		c.changed = true
+		c.addWarning("function_parameters_integer_normalized")
+	}
 	if buildFunctionParametersNeedSimplification(name, namespace, converted["parameters"]) {
 		c.simplifyBuildFunctionParameters(converted)
 	}
+}
+
+// normalizeCodexIntegerArguments repairs Codex tool schemas that declare a
+// timestamp or timeout as number while the Codex decoder expects an integer.
+// Grok Build follows the declared type and emits 120000.0, which Codex rejects
+// and then repeats forever. Marking the field as integer lets the existing
+// normalizeFunctionArguments path emit 120000.
+func normalizeCodexIntegerArguments(value any) bool {
+	parameters, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	properties, ok := parameters["properties"].(map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, name := range codexIntegerArgumentNames {
+		field, ok := properties[name].(map[string]any)
+		if !ok || field["type"] != "number" {
+			continue
+		}
+		field["type"] = "integer"
+		changed = true
+	}
+	return changed
 }
 
 func (c *responsesToolCompatibility) simplifyBuildFunctionParameters(converted map[string]any) {

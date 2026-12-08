@@ -310,10 +310,10 @@ func hasCompactionInputItem(body []byte) bool {
 	return false
 }
 
-// stripReasoningEncryptedContent removes only undecodable opaque reasoning.
-// Readable reasoning summaries are kept as portable assistant messages; empty
-// encrypted-only reasoning items are dropped. Compaction items are client-held
-// upstream state and must never be rewritten by reasoning recovery.
+// stripReasoningEncryptedContent removes reasoning items from a request whose
+// opaque reasoning the upstream rejected. Retrying with any reasoning item,
+// including a summary-only one, risks the same decode failure; the account
+// scoped replay is cleared separately and repopulates on success.
 func stripReasoningEncryptedContent(body []byte) ([]byte, bool) {
 	var payload map[string]any
 	if json.Unmarshal(body, &payload) != nil {
@@ -327,28 +327,14 @@ func stripReasoningEncryptedContent(body []byte) ([]byte, bool) {
 	rebuilt := make([]any, 0, len(input))
 	for _, raw := range input {
 		item, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || stringField(item, "type") != "reasoning" {
 			rebuilt = append(rebuilt, raw)
 			continue
 		}
-		if stringField(item, "type") == "reasoning" {
-			encrypted, hasEncrypted := item["encrypted_content"].(string)
-			if !hasEncrypted || strings.TrimSpace(encrypted) == "" {
-				if portable, ok := portableReasoningSummaryMessage(item); ok {
-					changed = true
-					rebuilt = append(rebuilt, portable)
-					continue
-				}
-				rebuilt = append(rebuilt, raw)
-				continue
-			}
-			changed = true
-			if portable, ok := portableReasoningSummaryMessage(item); ok {
-				rebuilt = append(rebuilt, portable)
-			}
-			continue
+		changed = true
+		if text := reasoningPortableText(item); text != "" {
+			rebuilt = append(rebuilt, compatibilityBoundaryMessage("Prior model reasoning summary (context, not an answer):\n"+text))
 		}
-		rebuilt = append(rebuilt, raw)
 	}
 	if !changed {
 		return body, false
@@ -359,17 +345,6 @@ func stripReasoningEncryptedContent(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	return encoded, true
-}
-
-func portableReasoningSummaryMessage(item map[string]any) (map[string]any, bool) {
-	text := reasoningPortableText(item)
-	if text == "" {
-		return nil, false
-	}
-	return map[string]any{
-		"type": "message", "role": "assistant",
-		"content": "Prior model reasoning summary:\n" + text,
-	}, true
 }
 
 func reasoningPortableText(item map[string]any) string {

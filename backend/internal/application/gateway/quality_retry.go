@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/audit"
@@ -83,21 +85,27 @@ type QualityStreamSignals struct {
 	// ReasoningStarted is an empty reasoning item or the Chat SSE stub
 	// `: grok2api-reasoning-start`. That is not proof of thinking: 降智
 	// still emits the stub, then dumps visible tokens with usage 0.
-	ReasoningStarted bool
-	VisibleTokens    int64
-	ReasoningTokens  int64
-	OutputTokens     int64
-	EncryptedBytes   int
-	EncryptedFloor   int64
-	UsageReported    bool
-	FirstVisible     bool
-	VisibleFlushMS   int64
-	Terminal         bool
-	HoldExpired           bool
-	HasToolCall           bool
-	ZeroReasoningFinal    bool
-	Completed             bool
-	ToolLoop              bool
+	ReasoningStarted   bool
+	VisibleTokens      int64
+	ReasoningTokens    int64
+	OutputTokens       int64
+	EncryptedBytes     int
+	EncryptedFloor     int64
+	UsageReported      bool
+	FirstVisible       bool
+	VisibleFlushMS     int64
+	Terminal           bool
+	HoldExpired        bool
+	HasToolCall        bool
+	ZeroReasoningFinal bool
+	Completed          bool
+	ToolLoop           bool
+	// RepeatContinuation marks a stalled continuation: either the last two user
+	// messages are identical, or a short follow-up follows a short text-only
+	// assistant turn with no tool call. The model answered with text only; a
+	// short zero-reasoning reply is withheld so a retry can resume the task
+	// instead of appending another fake answer to the history.
+	RepeatContinuation bool
 	// SummaryRequest marks an explicit client conversation-summary turn. xAI may
 	// answer it without thinking; that is a mechanical text task, not degradation.
 	SummaryRequest bool
@@ -306,6 +314,62 @@ func qualityZeroReasoningToolCallCandidate(sig QualityStreamSignals) bool {
 	return sig.ToolLoop && sig.HasToolCall && qualityZeroReasoningBare(sig)
 }
 
+// qualityToolLoopTailVisibleCap is the longest completed text turn released
+// inside a Responses tool loop. Live holds on 2026-12-07 were 33-81 visible
+// tokens; longer zero-reasoning text stays withheld.
+const qualityToolLoopTailVisibleCap = int64(120)
+
+// qualityShortToolLoopTail reports a finished text turn in a Responses tool
+// loop: no tool call, no reasoning, and length within the cap. The caller
+// chooses the length, because the visible estimate and the reported output
+// count measure different things.
+func qualityShortToolLoopTail(sig QualityStreamSignals, length int64) bool {
+	return sig.ToolLoop && sig.Completed && !sig.HasToolCall && qualityZeroReasoningBare(sig) &&
+		length > 0 && length <= qualityToolLoopTailVisibleCap
+}
+
+// qualityToolLoopTailCandidate is a finished text turn in a Responses request
+// that already contains a tool result. The last input item is a user message,
+// so the tool-result exemption does not apply, and grok-4.6 regularly closes
+// such a turn with a short answer and no reasoning. Dump checks run first.
+// Length uses the visible estimate, matching the other hold rules.
+func qualityToolLoopTailCandidate(sig QualityStreamSignals) bool {
+	return qualityShortToolLoopTail(sig, sig.VisibleTokens)
+}
+
+// qualityRepeatStuckCandidate is the same short text turn after the user
+// repeated the same instruction with no tool call in between. grok-4.6 then
+// answers with another short text turn instead of acting; withholding it lets
+// a retry resume the task and keeps the fake answer out of the history.
+// Length uses reported output tokens: the visible estimate runs about a
+// quarter of the real length, so a 77-113 token promise looked like 9-26
+// visible tokens and slipped under the cap.
+func qualityRepeatStuckCandidate(sig QualityStreamSignals) bool {
+	if !sig.RepeatContinuation {
+		return false
+	}
+	length := sig.OutputTokens
+	if length <= 0 {
+		length = sig.VisibleTokens
+	}
+	return qualityShortToolLoopTail(sig, length)
+}
+
+// qualityStalledShortTextCap bounds the unfinished text that every account
+// reproduces. Live holds were 8-10 visible tokens with output still 0.
+const qualityStalledShortTextCap = int64(32)
+
+// qualityStalledShortTextCandidate is an ordinary Responses turn that stalls
+// before it finishes: a few visible tokens, no reported output, no tool call,
+// and no reasoning bill. Rotating accounts reproduces the same fragment, so
+// the first withhold fails closed. A finished turn, a tool loop, and any
+// reasoning bill keep the existing retry.
+func qualityStalledShortTextCandidate(sig QualityStreamSignals) bool {
+	return !sig.Completed && !sig.ToolLoop && !sig.HasToolCall && sig.OutputTokens <= 0 &&
+		sig.ReasoningTokens <= 0 && sig.EncryptedBytes <= 0 &&
+		sig.VisibleTokens > 0 && sig.VisibleTokens <= qualityStalledShortTextCap
+}
+
 // ClassifyQualityHold decides whether a held stream may be forwarded.
 func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdict {
 	if minOutput <= 0 {
@@ -347,6 +411,12 @@ func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdi
 	// A completed tool call is actionable agent output even when the provider
 	// reports no reasoning for the turn
 	if sig.Completed && qualityZeroReasoningToolCallCandidate(sig) {
+		return QualityDeliver
+	}
+	if qualityRepeatStuckCandidate(sig) {
+		return QualityWithhold
+	}
+	if qualityToolLoopTailCandidate(sig) {
 		return QualityDeliver
 	}
 	if sig.HasThinking {
@@ -508,6 +578,7 @@ type qualityRequestFacts struct {
 	reasoningDisabled         bool
 	toolResultFinal           bool
 	toolLoop                  bool
+	repeatContinuation        bool
 	summaryRequest            bool
 	chatProtocol              bool
 	replayUnsafeHostedTooling bool
@@ -519,7 +590,7 @@ func inspectQualityRequest(body []byte, operation audit.Operation) qualityReques
 		return qualityRequestFacts{}
 	}
 	toolResultFinal, toolLoop := qualityToolOutputFacts(payload, operation)
-	return qualityRequestFacts{
+	facts := qualityRequestFacts{
 		reasoningDisabled:         qualityRequestDisablesReasoningPayload(payload),
 		toolResultFinal:           toolResultFinal,
 		toolLoop:                  toolLoop,
@@ -527,6 +598,13 @@ func inspectQualityRequest(body []byte, operation audit.Operation) qualityReques
 		chatProtocol:              operation == audit.OperationChat,
 		replayUnsafeHostedTooling: qualityRequestHasReplayUnsafeHostedToolsPayload(payload),
 	}
+	// The hold is disabled when reasoning is disabled, so skip the stalled
+	// continuation scan on those requests.
+	if !facts.reasoningDisabled {
+		facts.repeatContinuation = qualityRepeatContinuationPayload(payload, operation) ||
+			qualityShortContinuationPayload(payload, operation)
+	}
+	return facts
 }
 
 // qualityRequestIsConversationSummary reuses the adapter's compaction markers
@@ -756,6 +834,164 @@ func qualityToolOutputFacts(payload map[string]any, operation audit.Operation) (
 		}
 	}
 	return qualityIsToolOutputItem(items[len(items)-1]), anyItem
+}
+
+// qualityLastUserItem returns the trailing user item of a Responses input.
+func qualityLastUserItem(payload map[string]any, operation audit.Operation) (map[string]any, bool) {
+	if operation != audit.OperationResponses {
+		return nil, false
+	}
+	items, ok := payload["input"].([]any)
+	if !ok || len(items) < 3 {
+		return nil, false
+	}
+	last, ok := items[len(items)-1].(map[string]any)
+	if !ok || jsonNodeString(last["role"]) != "user" {
+		return nil, false
+	}
+	return last, true
+}
+
+// qualityPriorInputItem walks backward from the trailing user item and returns
+// the nearest item with the requested role. A tool call or approval request
+// before that item means the assistant acted, so the stalled shape does not
+// apply.
+func qualityPriorInputItem(payload map[string]any, priorRole string) (map[string]any, bool) {
+	items, _ := payload["input"].([]any)
+	for index := len(items) - 2; index >= 0; index-- {
+		item, ok := items[index].(map[string]any)
+		if !ok {
+			continue
+		}
+		kind := jsonNodeString(item["type"])
+		if strings.HasSuffix(kind, "_call") || kind == "mcp_approval_request" {
+			return nil, false
+		}
+		if jsonNodeString(item["role"]) == priorRole {
+			return item, true
+		}
+	}
+	return nil, false
+}
+
+// qualityRepeatContinuationPayload reports a Responses request whose last two
+// user messages carry the same text and no tool call appears between them.
+func qualityRepeatContinuationPayload(payload map[string]any, operation audit.Operation) bool {
+	last, ok := qualityLastUserItem(payload, operation)
+	if !ok {
+		return false
+	}
+	previous, ok := qualityPriorInputItem(payload, "user")
+	if !ok {
+		return false
+	}
+	lastRaw := extractContentTextValue(last["content"])
+	if lastRaw == "" {
+		return false
+	}
+	previousRaw := extractContentTextValue(previous["content"])
+	if previousRaw == lastRaw {
+		return true
+	}
+	return normalizeQualityUserText(previousRaw) == normalizeQualityUserText(lastRaw)
+}
+
+// normalizeQualityUserText drops Claude Code system-reminder blocks and
+// collapses whitespace so the same repeated instruction compares equal even
+// when the client wraps one copy with fresh context.
+func normalizeQualityUserText(text string) string {
+	if strings.Contains(text, "<system-reminder>") {
+		var builder strings.Builder
+		builder.Grow(len(text))
+		for {
+			start := strings.Index(text, "<system-reminder>")
+			if start < 0 {
+				builder.WriteString(text)
+				break
+			}
+			builder.WriteString(text[:start])
+			end := strings.Index(text[start:], "</system-reminder>")
+			if end < 0 {
+				break
+			}
+			text = text[start+end+len("</system-reminder>"):]
+		}
+		text = builder.String()
+	}
+	return strings.Join(strings.Fields(text), " ")
+}
+
+const (
+	qualityShortUserMaxRunes        = 40
+	qualityStalledAssistantMinRunes = 64
+	qualityStalledAssistantMaxRunes = 480
+)
+
+// qualityNormalizedRuneCount counts the normalized runes without building the
+// normalized string, stopping once the count exceeds limit.
+func qualityNormalizedRuneCount(text string, limit int) int {
+	if limit <= 0 {
+		limit = 1
+	}
+	count := 0
+	inField := false
+	inReminder := false
+	for index := 0; index < len(text); {
+		if !inReminder && strings.HasPrefix(text[index:], "<system-reminder>") {
+			inReminder = true
+			index += len("<system-reminder>")
+			continue
+		}
+		if inReminder {
+			if strings.HasPrefix(text[index:], "</system-reminder>") {
+				inReminder = false
+				index += len("</system-reminder>")
+				continue
+			}
+			_, size := utf8.DecodeRuneInString(text[index:])
+			index += size
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[index:])
+		index += size
+		if unicode.IsSpace(r) {
+			inField = false
+			continue
+		}
+		if !inField {
+			if count > 0 {
+				count++
+			}
+			inField = true
+		}
+		count++
+		if count > limit {
+			return count
+		}
+	}
+	return count
+}
+
+// qualityShortContinuationPayload reports a Responses request whose last user
+// message is a short follow-up and whose previous assistant turn was a short
+// text-only message with no tool call. That is the state left after the model
+// replied with a plan instead of acting and the user said "continue"; the
+// repeat-only rule misses the first such turn.
+func qualityShortContinuationPayload(payload map[string]any, operation audit.Operation) bool {
+	last, ok := qualityLastUserItem(payload, operation)
+	if !ok {
+		return false
+	}
+	lastRunes := qualityNormalizedRuneCount(extractContentTextValue(last["content"]), qualityShortUserMaxRunes)
+	if lastRunes == 0 || lastRunes > qualityShortUserMaxRunes {
+		return false
+	}
+	assistant, ok := qualityPriorInputItem(payload, "assistant")
+	if !ok {
+		return false
+	}
+	runes := qualityNormalizedRuneCount(extractContentTextValue(assistant["content"]), qualityStalledAssistantMaxRunes)
+	return runes >= qualityStalledAssistantMinRunes && runes <= qualityStalledAssistantMaxRunes
 }
 
 func (s *Service) applyMissingThinkingPenalty(ctx context.Context, requestID string, credential accountdomain.Credential, cooldown time.Duration, autoDisable bool) {

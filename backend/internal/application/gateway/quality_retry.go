@@ -207,7 +207,7 @@ func encryptedThinkingFloor(minBytes, bytesPerToken int, reasoningTokens int64) 
 }
 
 func qualityFastFlush(sig QualityStreamSignals, limitMS int64) bool {
-	return sig.FirstVisible && sig.VisibleFlushMS >= 0 && sig.VisibleFlushMS < limitMS
+	return sig.Terminal && sig.FirstVisible && sig.VisibleFlushMS >= 0 && sig.VisibleFlushMS < limitMS
 }
 
 func qualityMeetsEncryptedFloor(sig QualityStreamSignals) bool {

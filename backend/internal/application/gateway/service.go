@@ -93,6 +93,11 @@ func (p routingAttemptPolicy) hasNext(attempt int) bool {
 // 账号级失败持续换号，避免少量瞬时上游故障过早放弃仍可用的凭证池。
 const nonAccountFailureFingerprintLimit = 16
 
+// unknownForbiddenFingerprintLimit bounds account rotation when different
+// accounts return the same unclassified 403 (same code and message). A denial
+// that repeats verbatim across accounts follows the request, not the account.
+const unknownForbiddenFingerprintLimit = 5
+
 // Stream idle failures are commonly provider-wide rather than account-wide.
 // Allow one compensating account switch, then stop to prevent a silent
 // upstream from multiplying a long idle deadline across the whole pool.
@@ -2230,9 +2235,6 @@ func (b *finalizingBody) Close() error {
 	return err
 }
 
-// shouldStopForNonAccountFingerprint 仅对非账号归因故障累计指纹并在达到阈值后停止换号。
-// 账号级失败（额度、鉴权、冷却等）继续轮询其它凭证。
-// 未知 403、Team 模型限流只跳过当前号，不累计指纹、不提前结束整次请求。
 // pinnedSelectionAllowsPoolFailover is the stored-response pin exception:
 // a previous_response_id must stay on account A while A can still serve the
 // request, but free-quota / cooling misses may rotate to the remaining pool.
@@ -2268,11 +2270,12 @@ func releasePinnedOwnership(s *Service, input *Input, ownership *inferencedomain
 	return nil
 }
 
+// shouldStopForNonAccountFingerprint 仅对非账号归因故障累计指纹并在达到阈值后停止换号。
+// 账号级失败（额度、鉴权、冷却等）继续轮询其它凭证。
+// 未知 403 只跳过当前号，但多个账号返回完全相同的 403 达到 unknownForbiddenFingerprintLimit 后停止换号。
+// Team 模型限流只跳过当前号，不累计指纹、不提前结束整次请求。
 func shouldStopForNonAccountFingerprint(fingerprints map[string]int, failure *UpstreamFailure) bool {
 	if failure == nil || failure.AccountScoped || failure.Fingerprint == "" {
-		return false
-	}
-	if failure.HTTPStatus == http.StatusForbidden {
 		return false
 	}
 	if failure.Fingerprint == "429:team_model_rate_limit" {
@@ -2280,6 +2283,9 @@ func shouldStopForNonAccountFingerprint(fingerprints map[string]int, failure *Up
 	}
 	fingerprints[failure.Fingerprint]++
 	limit := nonAccountFailureFingerprintLimit
+	if failure.HTTPStatus == http.StatusForbidden {
+		limit = unknownForbiddenFingerprintLimit
+	}
 	if failure.Code == "upstream_stream_idle_timeout" || failure.Fingerprint == "upstream_stream_idle_timeout" || failure.Code == "upstream_stream_empty" || failure.Fingerprint == "upstream_stream_empty" {
 		limit = streamIdleFailureFingerprintLimit
 	}

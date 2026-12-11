@@ -212,13 +212,21 @@ func TestNonAccountFailureFingerprintStopsAtLimit(t *testing.T) {
 		t.Fatalf("account-scoped failures should not count fingerprints: %#v", fingerprints)
 	}
 
-	// 未知 403、Team 限流不计指纹，应持续换号。
+	// 相同的未知 403 在达到上限前继续换号，达到上限后停止。
 	unknown403 := &UpstreamFailure{HTTPStatus: http.StatusForbidden, Fingerprint: "403:unknown"}
+	forbiddenFingerprints := map[string]int{}
+	for i := 0; i < unknownForbiddenFingerprintLimit-1; i++ {
+		if shouldStopForNonAccountFingerprint(forbiddenFingerprints, unknown403) {
+			t.Fatalf("unknown 403 stopped early at iteration %d", i)
+		}
+	}
+	if !shouldStopForNonAccountFingerprint(forbiddenFingerprints, unknown403) {
+		t.Fatal("identical unknown 403 must stop at the limit")
+	}
+
+	// Team 限流不计指纹，应持续换号。
 	teamLimit := &UpstreamFailure{HTTPStatus: http.StatusTooManyRequests, Fingerprint: "429:team_model_rate_limit"}
 	for i := 0; i < nonAccountFailureFingerprintLimit+5; i++ {
-		if shouldStopForNonAccountFingerprint(fingerprints, unknown403) {
-			t.Fatalf("unknown 403 must not stop at iteration %d", i)
-		}
 		if shouldStopForNonAccountFingerprint(fingerprints, teamLimit) {
 			t.Fatalf("team rate limit must not stop at iteration %d", i)
 		}
@@ -469,5 +477,28 @@ func TestHTTPUpstreamFailureClassifiesConsoleNoCredits(t *testing.T) {
 	spending := newHTTPUpstreamFailure(http.StatusPaymentRequired, []byte(`{"code":"personal-team-blocked:spending-limit","error":"spending limit reached"}`), 1, "console")
 	if spending.NoCreditsOrLicenses || !spending.QuotaExhausted || !spending.SpendingLimitBlocked {
 		t.Fatalf("spending = %#v", spending)
+	}
+}
+
+func TestModelRefusalForbiddenIsTerminalSafetyRejection(t *testing.T) {
+	body := []byte(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`)
+	failure := newHTTPUpstreamFailure(http.StatusForbidden, body, 1, "a")
+	if !failure.SafetyRejection || failure.AccountScoped {
+		t.Fatalf("refusal must be a request-level safety rejection: %#v", failure)
+	}
+	if !isTerminalRequestForbidden(accountdomain.ProviderBuild, failure) {
+		t.Fatal("refusal must not rotate accounts")
+	}
+}
+
+func TestForbiddenFingerprintSeparatesMessages(t *testing.T) {
+	first := newHTTPUpstreamFailure(http.StatusForbidden, []byte(`{"code":"permission-denied","error":"denied for reason one"}`), 1, "a")
+	same := newHTTPUpstreamFailure(http.StatusForbidden, []byte(`{"code":"permission-denied","error":"denied for reason one"}`), 2, "b")
+	other := newHTTPUpstreamFailure(http.StatusForbidden, []byte(`{"code":"permission-denied","error":"denied for reason two"}`), 3, "c")
+	if first.Fingerprint != same.Fingerprint {
+		t.Fatalf("identical 403 bodies must share a fingerprint: %q vs %q", first.Fingerprint, same.Fingerprint)
+	}
+	if first.Fingerprint == other.Fingerprint {
+		t.Fatalf("different 403 messages must not share a fingerprint: %q", first.Fingerprint)
 	}
 }

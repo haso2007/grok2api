@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -198,6 +200,13 @@ func newHTTPUpstreamFailure(status int, body []byte, accountID uint64, accountNa
 		fingerprintPart = "unknown"
 	}
 	failure.Fingerprint = fmt.Sprintf("%d:%s", status, fingerprintPart)
+	if status == http.StatusForbidden && !failure.AccountScoped && !failure.SafetyRejection && !failure.RequestScopedForbidden {
+		// Unknown 403s share generic codes such as permission-denied, so the
+		// fingerprint also covers the message: only byte-identical denials from
+		// different accounts count toward unknownForbiddenFingerprintLimit.
+		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(upstreamMessage))))
+		failure.Fingerprint += ":" + hex.EncodeToString(sum[:6])
+	}
 	return failure
 }
 
@@ -269,7 +278,17 @@ func isSafetyRejection(text string) bool {
 	}
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "content violates usage guidelines") ||
-		strings.Contains(lower, "safety_check_type_")
+		strings.Contains(lower, "safety_check_type_") ||
+		isModelRefusalText(lower)
+}
+
+// isModelRefusalText matches the fixed refusal sentence xAI returns as a bare
+// permission-denied 403 ("I'm sorry, I can't help with that request."). The
+// refusal follows the request content, so every account returns the same body.
+func isModelRefusalText(lower string) bool {
+	return strings.Contains(lower, "can't help with that request") ||
+		strings.Contains(lower, "can\u2019t help with that request") ||
+		strings.Contains(lower, "cannot help with that request")
 }
 
 // isRequestScopedForbidden recognizes only high-confidence request-level

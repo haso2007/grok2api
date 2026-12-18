@@ -1692,6 +1692,83 @@ func TestMarkMissingThinkingCoolsThenDisables(t *testing.T) {
 	}
 }
 
+type selectorHealthFakeRepository struct {
+	repository.AccountRepository
+	lastError     string
+	cooldownUntil *time.Time
+}
+
+func (r *selectorHealthFakeRepository) UpdateHealth(_ context.Context, _ uint64, _ account.Provider, failureCount int, cooldownUntil *time.Time, lastError string, _ bool) error {
+	r.lastError = lastError
+	if cooldownUntil != nil {
+		value := *cooldownUntil
+		r.cooldownUntil = &value
+	}
+	return nil
+}
+
+func TestMarkFailurePreservesQualityMarkerOnSoftFailure(t *testing.T) {
+	tests := []struct {
+		name          string
+		lastError     string
+		status        int
+		wantLastError string
+		wantMarker    bool
+	}{
+		{
+			name:          "missing thinking soft failure",
+			lastError:     account.LastErrorMissingThinking,
+			wantLastError: account.LastErrorMissingThinking,
+			wantMarker:    true,
+		},
+		{
+			name:          "missing thinking disabled soft failure",
+			lastError:     account.LastErrorMissingThinkingDisabled,
+			wantLastError: account.LastErrorMissingThinkingDisabled,
+			wantMarker:    true,
+		},
+		{name: "normal soft failure", wantLastError: "upstream status 0"},
+		{
+			name:          "hard unauthorized overwrites marker",
+			lastError:     account.LastErrorMissingThinking,
+			status:        http.StatusUnauthorized,
+			wantLastError: "upstream status 401",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			accounts := &selectorHealthFakeRepository{}
+			selector := NewSelector(accounts, memory.NewConcurrencyLimiter(), memory.NewStickyStore(), nil, time.Hour, time.Second, time.Minute)
+			credential := account.Credential{
+				ID: 27, Provider: account.ProviderBuild, FailureCount: 2, LastError: test.lastError,
+			}
+			before := time.Now().UTC()
+
+			selector.MarkFailure(ctx, credential, test.status, 0)
+
+			if accounts.lastError != test.wantLastError {
+				t.Fatalf("persisted last error = %q, want %q", accounts.lastError, test.wantLastError)
+			}
+			if accounts.cooldownUntil == nil || !accounts.cooldownUntil.After(time.Now().UTC()) {
+				t.Fatal("failure did not set a future cooldown")
+			}
+			if test.status == 0 && accounts.cooldownUntil.Sub(before) < 4*time.Second {
+				t.Fatalf("soft failure cooldown = %s, want about 5s", accounts.cooldownUntil.Sub(before))
+			}
+			if test.wantMarker {
+				override := selector.routingHealthSnapshot(account.ProviderBuild, time.Now().UTC())
+				updated := applyHealthSnapshot(account.Credential{
+					ID: credential.ID, Provider: credential.Provider, LastError: "stale marker",
+				}, override)
+				if updated.LastError != test.wantLastError {
+					t.Fatalf("in-memory last error = %q, want marker %q", updated.LastError, test.wantLastError)
+				}
+			}
+		})
+	}
+}
+
 func TestMarkFailureSoftNetworkCooldown(t *testing.T) {
 	ctx := context.Background()
 	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "soft-network.db"))

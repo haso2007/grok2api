@@ -1477,11 +1477,19 @@ func (s *Selector) markFailure(ctx context.Context, credential account.Credentia
 	}
 	until := time.Now().UTC().Add(cooldown)
 	lastError := fmt.Sprintf("upstream status %d", status)
+	healthMarker := ""
+	if soft {
+		switch credential.LastError {
+		case account.LastErrorMissingThinking, account.LastErrorMissingThinkingDisabled:
+			lastError = credential.LastError
+			healthMarker = credential.LastError
+		}
+	}
 	healthErr := s.accounts.UpdateHealth(ctx, credential.ID, credential.Provider, effectiveFailureCount, &until, lastError, false)
 	if healthErr == nil {
 		s.ApplyInvalidation(repository.InvalidationEvent{
 			Kind: repository.InvalidationAccountHealthChanged, Provider: credential.Provider, AccountID: credential.ID,
-			FailureCount: effectiveFailureCount, CooldownUntil: &until,
+			FailureCount: effectiveFailureCount, CooldownUntil: &until, HealthMarker: healthMarker,
 		})
 	}
 	if status == 401 || status == 402 || status == 403 || status == 429 {

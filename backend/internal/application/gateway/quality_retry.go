@@ -23,7 +23,6 @@ const (
 	qualityRetryFailClosed                 = "fail_closed"
 	defaultQualityMaxAttempts              = 6
 	defaultQualityHoldTimeout              = 30 * time.Second
-	qualityMaxHoldDuration                 = 120 * time.Second
 	defaultQualityMinOutput                = int64(8)
 	defaultMinEncryptedBytes               = 256
 	defaultEncryptedBytesPerReasoningToken = 4
@@ -48,6 +47,7 @@ const (
 )
 
 var (
+	qualityMaxHoldDuration     = 120 * time.Second
 	errQualityDegraded         = errors.New("上游响应缺少推理")
 	errQualityEmptyStream      = errors.New("上游流式响应为空")
 	errQualityRecoveryWithheld = errors.New("质量恢复探测未发现真实推理")

@@ -1332,6 +1332,72 @@ func TestPeekQualityStreamKeepsWaitingForLateEvidenceBackedText(t *testing.T) {
 	}
 }
 
+func TestPeekQualityStreamSilentPastMaxHoldWaitsForUpstreamTermination(t *testing.T) {
+	originalMaxHold := qualityMaxHoldDuration
+	qualityMaxHoldDuration = 20 * time.Millisecond
+	defer func() {
+		qualityMaxHoldDuration = originalMaxHold
+	}()
+
+	upstreamErr := errors.New("upstream read failed")
+	for _, test := range []struct {
+		name      string
+		closeWith error
+		wantErr   error
+	}{
+		{name: "upstream error", closeWith: upstreamErr, wantErr: upstreamErr},
+		{name: "upstream eof", wantErr: errQualityEmptyStream},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			type result struct {
+				replay  io.ReadCloser
+				verdict QualityVerdict
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				replay, verdict, _, _, err := peekQualityStream(context.Background(), reader, qualityProtocolResponses, QualityRetryRuntime{
+					HoldTimeout: 5 * time.Millisecond,
+				})
+				done <- result{replay: replay, verdict: verdict, err: err}
+			}()
+
+			select {
+			case result := <-done:
+				if result.replay != nil {
+					_ = result.replay.Close()
+				}
+				t.Fatalf("silent stream was handed off before upstream termination: verdict=%s err=%v", result.verdict, result.err)
+			case <-time.After(60 * time.Millisecond):
+			}
+
+			var closeErr error
+			if test.closeWith != nil {
+				closeErr = writer.CloseWithError(test.closeWith)
+			} else {
+				closeErr = writer.Close()
+			}
+			if closeErr != nil {
+				t.Fatal(closeErr)
+			}
+
+			select {
+			case result := <-done:
+				if result.replay != nil {
+					_ = result.replay.Close()
+				}
+				if result.verdict != QualityWait || !errors.Is(result.err, test.wantErr) {
+					t.Fatalf("silent stream result = verdict %s, err %v; want wait with %v", result.verdict, result.err, test.wantErr)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("peek did not return after upstream termination")
+			}
+		})
+	}
+}
+
 func TestPeekQualityStreamHoldTimeoutDeliversStartedReasoningAndPreservesLateEvidence(t *testing.T) {
 	t.Parallel()
 	reader, writer := io.Pipe()

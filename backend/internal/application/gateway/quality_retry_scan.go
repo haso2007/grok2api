@@ -41,6 +41,7 @@ type qualityScanState struct {
 	usage                           Usage
 	responseID                      string
 	terminal                        bool
+	completed                       bool
 	holdExpired                     bool
 	firstVisibleAt                  time.Time
 }
@@ -350,7 +351,10 @@ func observeQualityResponses(state *qualityScanState, payload []byte) {
 		return
 	}
 	switch event.Type {
-	case "response.completed", "response.incomplete", "response.failed":
+	case "response.completed":
+		state.terminal = true
+		state.completed = true
+	case "response.incomplete", "response.failed":
 		state.terminal = true
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
 		if strings.TrimSpace(event.Delta) != "" {

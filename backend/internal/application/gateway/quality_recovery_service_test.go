@@ -186,3 +186,24 @@ func TestWithheldQualityRecoveryProbeCancelsBillingReservation(t *testing.T) {
 		t.Fatalf("reserved usage = %d, want 0", key.ReservedUsageUSDTicks)
 	}
 }
+
+func TestProbeQualityRecoveryFinalizesTerminalUsage(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}`,
+		`data: {"type":"response.completed","response":{"id":"resp-recovery-usage","model":"grok-4.7","usage":{"input_tokens":17,"output_tokens":9,"total_tokens":26,"output_tokens_details":{"reasoning_tokens":4}}}}`,
+		"",
+	}, "\n")
+	env := newQualityRecoveryTestEnvironment(t, io.NopCloser(strings.NewReader(stream)), 0)
+	passed, err := env.service.ProbeQualityRecovery(context.Background(), env.credential.ID)
+	if err != nil || !passed {
+		t.Fatalf("ProbeQualityRecovery() = %t, %v; want pass", passed, err)
+	}
+	records, total, err := env.audits.List(context.Background(), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || records[0].InputTokens != 17 || records[0].OutputTokens != 9 ||
+		records[0].ReasoningTokens != 4 || records[0].TotalTokens != 26 {
+		t.Fatalf("recovery audit usage = %#v, total=%d; want terminal usage", records, total)
+	}
+}

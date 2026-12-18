@@ -76,11 +76,38 @@ func (s *Service) ProbeQualityRecovery(ctx context.Context, accountID uint64) (b
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
 		return false, fmt.Errorf("质量恢复探测上游返回 %d", result.StatusCode)
 	}
-	_, _ = io.Copy(io.Discard, result.Body)
+	usage, responseID, completed, _ := readQualityRecoveryStream(result.Body)
 	if result.Finalize != nil {
-		result.Finalize(Usage{}, "", "")
+		if completed {
+			result.Finalize(usage, responseID, "")
+		} else {
+			result.Finalize(Usage{}, "", "")
+		}
 	}
 	return true, nil
+}
+
+func readQualityRecoveryStream(body io.Reader) (Usage, string, bool, error) {
+	if body == nil {
+		return Usage{}, "", false, errors.New("质量恢复探测响应流为空")
+	}
+	state := qualityScanState{protocol: qualityProtocolResponses}
+	buffer := make([]byte, 4096)
+	for {
+		n, err := body.Read(buffer)
+		if n > 0 {
+			ObserveQualityChunk(&state, buffer[:n])
+		}
+		if err != nil {
+			if len(state.pending) > 0 {
+				ObserveQualityChunk(&state, []byte{'\n'})
+			}
+			if err == io.EOF {
+				return state.usage, state.responseID, state.completed, nil
+			}
+			return state.usage, state.responseID, state.completed, err
+		}
+	}
 }
 
 func (s *Service) RunQualityRecovery(ctx context.Context) {

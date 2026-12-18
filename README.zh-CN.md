@@ -33,6 +33,10 @@
 <table>
 
 <tr>
+<td width="200" align="center" valign="middle"><a href="https://nekoapi.ai/?aff=O9WMYEN7"><img src="frontend/public/sponner/nekocode.png" alt="NekoCode" width="160"></a></td>
+<td valign="middle">NekoCode 提供统一的 API，支持接入 Claude Code、Codex 和 OpenAI 兼容客户端。开发者可以比较模型价格、根据接入文档配置常用工具，并在控制台查看 API 调用记录。<a href="https://nekoapi.ai/?aff=O9WMYEN7">点此注册</a>，接入常用工具并开始调用模型。</td>
+</tr>
+<tr>
 <td width="200" align="center" valign="middle"><a href="https://www.packyapi.com/register"><img src="frontend/public/sponner/packycode.png" alt="PackyCode" width="180"></a></td>
 <td valign="middle">PackyCode 是稳定专业的 API 中转服务商，支持 Claude Code、Codex、Gemini 及多种国模，提供统一高速入口、全栈可观测、风控与弹性扩容。<a href="https://www.packyapi.com/register">点此注册</a>，轻松将大模型接入业务流程。</td>
 </tr>
@@ -218,6 +222,8 @@ pnpm dev
 
 导入兼容 UTF-8 BOM。批量额度同步、Build 凭据续期、Web→Build/Console 转换、账号工具和账号清理均显示实时进度。
 
+账号页的套餐和共享周额度来自个人 Dashboard。使用「同步 Dashboard 额度」后，确认合并的账号及其关联渠道显示同一份快照；没有有效快照则显示「待同步」。刷新优先使用关联的 Web SSO；没有 Web 关联的 Console 使用自身 SSO。该操作不会清理旧数据或修改选号与限流。
+
 Build Refresh Token 在续期时可能发生轮换。请勿让 grok2api、官方 CLI、其他网关或独立客户端同时使用同一份 Build 凭据，否则其中一个客户端可能消费另一个客户端仍在保存的旧 Token。建议为每个活跃客户端分别授权；如需迁移凭据，应先停止旧客户端继续使用。
 
 Web 账号工具支持接受协议、设置对应 20–40 岁的随机生日和开启 NSFW；已完成步骤会记录并在后续执行时跳过。
@@ -261,6 +267,7 @@ Web 使用内置目录并按账号等级过滤；更高等级继承低等级模�
 ### Grok Console
 
 Console 使用当前版本内置目录。对话为无状态转发；图片、视频和语音使用 xAI 标准资源接口。
+Console 推理访问 `console.x.ai`，账号身份与额度同步访问 `grok.com`；两者都遵循 Console 账号的出口绑定。
 
 | 模型 | 类型 | 网关接口能力 |
 | :-- | :-- | :-- |
@@ -268,6 +275,7 @@ Console 使用当前版本内置目录。对话为无状态转发；图片、视
 | `grok-4.20-0309-reasoning` | 对话 | Chat Completions、Responses、Messages；模型会推理，但上游不接受可配置 `reasoningEffort` |
 | `grok-4.20-multi-agent-0309` | 对话 | Chat Completions、Responses、Messages |
 | `grok-4.5` | 对话 | Chat Completions、Responses、Messages |
+| `grok-4.7` | 对话 | Chat Completions、Responses、Messages |
 | `grok-4.3` | 对话 | Chat Completions、Responses、Messages |
 | `grok-build-0.1` | 对话 | Chat Completions、Responses、Messages |
 | `grok-imagine-image` | 图像、图像编辑 | Images Generations、Images Edits |
@@ -467,7 +475,7 @@ docker network inspect grok2api_default \
 - `routing.segmentedSelectorEnabled`：默认对至少 3000 个可用账号的大号池启用，限制动态并发读取规模，同时保留额度/等级优先级、会话粘性、完整选号回退与原子门禁。
 - `routing.autoAssignMaxNodeShare` / `routing.autoAssignMaxMigrationShare`：可选的大号池保护。`0`（默认）保持历史行为：不健康节点上的 auto 账号会一次性迁走，容量/再均衡仍最多 200 次。仅在隔离一个节点会把大量账号压到最后几个健康出口时，才设为 `0.05`–`1`。环境变量 `GROK2API_AUTO_ASSIGN_MAX_NODE_SHARE` 与 `GROK2API_AUTO_ASSIGN_MAX_MIGRATION_SHARE` 可覆盖 YAML。
 - Build 响应头超时和精确匹配的 403 失效规则支持热加载。
-- “同步最新版本”可应用已验证的 Grok Build 客户端版本和 User-Agent。
+- “同步最新版本”会填入网关当前版本已验证的 [Unified Grok Build CLI](https://docs.grok.com/build/whats-new) 版本和 User-Agent，保存后生效。升级网关不会覆盖已有设置。
 
 ## 生产检查
 

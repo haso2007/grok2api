@@ -76,6 +76,7 @@ func (s *Service) runQualitySwitchProbe(
 	ctx context.Context,
 	adapter provider.ResponseAdapter,
 	credential accountdomain.Credential,
+	billing *accountdomain.Billing,
 	model, path string,
 	forcedEgressNodeID uint64,
 	requestID string,
@@ -98,7 +99,7 @@ func (s *Service) runQualitySwitchProbe(
 		probeCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		defer cancel()
 		started := time.Now()
-		result, err := executeQualitySwitchProbe(probeCtx, adapter, credential, model, path, forcedEgressNodeID)
+		result, err := executeQualitySwitchProbe(probeCtx, adapter, credential, billing, model, path, forcedEgressNodeID)
 		outcome := &qualitySwitchProbeOutcome{
 			result:  result,
 			err:     err,
@@ -154,6 +155,7 @@ func executeQualitySwitchProbe(
 	ctx context.Context,
 	adapter provider.ResponseAdapter,
 	credential accountdomain.Credential,
+	billing *accountdomain.Billing,
 	model, path string,
 	forcedEgressNodeID uint64,
 ) (qualitySwitchProbeResult, error) {
@@ -170,7 +172,7 @@ func executeQualitySwitchProbe(
 		return qualitySwitchProbeError, err
 	}
 	response, err := adapter.ForwardResponse(ctx, provider.ResponseResourceRequest{
-		Credential: credential, ForcedEgressNodeID: forcedEgressNodeID,
+		Credential: credential, ForcedEgressNodeID: forcedEgressNodeID, Billing: billing,
 		Method: http.MethodPost, Path: path, Body: body, Model: model,
 		IdempotencyID: idempotencyID, Streaming: true, NormalizeBody: true,
 		Operation: string(audit.OperationResponses),

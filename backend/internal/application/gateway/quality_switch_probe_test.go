@@ -233,6 +233,40 @@ func TestCreateResponseSkipsProbeForVerifiedAccount(t *testing.T) {
 	}
 }
 
+func TestCreateResponseSwitchProbeUsesLeasedBilling(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA := makeQualitySwitchAccountHealthy(t, env)
+	billing := accountdomain.Billing{
+		AccountID: accountA.ID, PlanCode: "super", PlanName: "SuperGrok",
+		MonthlyLimit: 100, Used: 12, SyncedAt: time.Now().UTC(),
+	}
+	if err := env.accounts.SaveBilling(context.Background(), billing); err != nil {
+		t.Fatal(err)
+	}
+	configureQualitySwitchProbe(env, 2, true)
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			if request.Billing == nil || request.Billing.AccountID != billing.AccountID ||
+				request.Billing.PlanCode != billing.PlanCode || request.Billing.PlanName != billing.PlanName ||
+				request.Billing.MonthlyLimit != billing.MonthlyLimit || request.Billing.Used != billing.Used {
+				t.Fatalf("probe billing = %#v, want lease billing %#v", request.Billing, billing)
+			}
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		return qualitySwitchResponse(http.StatusOK, "real response"), nil
+	}
+	result, err := env.service.CreateResponse(context.Background(), qualitySwitchMultiTurnInput(env, "switch-billing-snapshot"))
+	if err != nil {
+		t.Fatalf("CreateResponse() error = %v", err)
+	}
+	_, _ = io.Copy(io.Discard, result.Body)
+	_ = result.Body.Close()
+	if len(env.adapter.requests) != 2 || !isQualitySwitchProbeRequest(env.adapter.requests[0]) ||
+		env.adapter.requests[0].Billing == nil || env.adapter.requests[1].Billing == nil {
+		t.Fatalf("adapter requests = %#v; want probe and real request with billing", env.adapter.requests)
+	}
+}
+
 func TestCreateResponseProbeErrorForwardsRealRequestWithoutPenalty(t *testing.T) {
 	env := newQualityRecoveryTestEnvironment(t, nil, 0)
 	accountA := makeQualitySwitchAccountHealthy(t, env)

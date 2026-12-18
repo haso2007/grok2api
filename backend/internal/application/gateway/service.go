@@ -1337,7 +1337,7 @@ attemptLoop:
 			qualityAccountAttempts++
 		}
 		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
-			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
+			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
 			switch probeResult {
 			case qualitySwitchProbePass:
 				s.markQualityVerified(credential.ID, time.Now().UTC())

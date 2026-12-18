@@ -300,10 +300,11 @@ type QualityGuardRequestRetryConfig struct {
 	AccountCooldown Duration `yaml:"accountCooldown"`
 	// IdleAccountCooldown cools an account after a truly empty upstream
 	// stream. Independent of accountCooldown (missing-thinking). Zero uses 15m.
-	IdleAccountCooldown             Duration              `yaml:"idleAccountCooldown"`
-	MinEncryptedBytes               int                   `yaml:"minEncryptedBytes"`
-	EncryptedBytesPerReasoningToken int                   `yaml:"encryptedBytesPerReasoningToken"`
-	Recovery                        QualityRecoveryConfig `yaml:"recovery"`
+	IdleAccountCooldown             Duration                 `yaml:"idleAccountCooldown"`
+	MinEncryptedBytes               int                      `yaml:"minEncryptedBytes"`
+	EncryptedBytesPerReasoningToken int                      `yaml:"encryptedBytesPerReasoningToken"`
+	Recovery                        QualityRecoveryConfig    `yaml:"recovery"`
+	SwitchProbe                     QualitySwitchProbeConfig `yaml:"switchProbe"`
 }
 
 type QualityRecoveryConfig struct {
@@ -313,6 +314,12 @@ type QualityRecoveryConfig struct {
 	Batch       int      `yaml:"batch"`
 	ClientKeyID uint64   `yaml:"clientKeyId"`
 	Model       string   `yaml:"model"`
+}
+
+type QualitySwitchProbeConfig struct {
+	Enabled     bool     `yaml:"enabled"`
+	VerifiedTTL Duration `yaml:"verifiedTTL"`
+	Timeout     Duration `yaml:"timeout"`
 }
 
 type ClientKeyDefaultsConfig struct {
@@ -973,7 +980,8 @@ func defaultConfig() Config {
 				MaxAttempts: 6, HoldTimeout: Duration(30 * time.Second), MinOutputTokens: 8, OnExhausted: "fail_closed",
 				AccountCooldown: Duration(12 * time.Hour), IdleAccountCooldown: Duration(15 * time.Minute),
 				MinEncryptedBytes: 256, EncryptedBytesPerReasoningToken: 4,
-				Recovery: QualityRecoveryConfig{Interval: Duration(30 * time.Minute), Passes: 2, Batch: 10, Model: "grok-4.7"},
+				Recovery:    QualityRecoveryConfig{Interval: Duration(30 * time.Minute), Passes: 2, Batch: 10, Model: "grok-4.7"},
+				SwitchProbe: QualitySwitchProbeConfig{Enabled: true, VerifiedTTL: Duration(30 * time.Minute), Timeout: Duration(45 * time.Second)},
 			},
 		},
 		ClientKeyDefaults: ClientKeyDefaultsConfig{RPMLimit: clientkeydomain.DefaultRPMLimit, MaxConcurrent: clientkeydomain.DefaultMaxConcurrent},

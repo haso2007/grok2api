@@ -190,3 +190,7 @@ qualityGuard:
       batch: 10
       clientKeyId: 0
       model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s

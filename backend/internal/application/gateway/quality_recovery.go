@@ -15,6 +15,8 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 )
 
+const qualityProbeInput = "A farmer has 17 sheep and all but 9 run away. How many sheep are left?"
+
 type qualityRecoveryState struct {
 	passes    int
 	lastProbe time.Time
@@ -90,7 +92,7 @@ func (s *Service) ProbeQualityRecovery(ctx context.Context, accountID uint64) (b
 	}
 	body, err := json.Marshal(map[string]any{
 		"model":  model,
-		"input":  "A farmer has 17 sheep and all but 9 run away. How many sheep are left?",
+		"input":  qualityProbeInput,
 		"stream": true,
 	})
 	if err != nil {
@@ -125,6 +127,7 @@ func (s *Service) ProbeQualityRecovery(ctx context.Context, accountID uint64) (b
 	if !completed {
 		return false, errors.New("质量恢复探测响应流未以 response.completed 结束")
 	}
+	s.markQualityVerified(accountID, time.Now().UTC())
 	return true, nil
 }
 

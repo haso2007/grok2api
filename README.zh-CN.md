@@ -380,11 +380,17 @@ qualityGuard:
       batch: 10
       clientKeyId: 0
       model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s
 ```
 
 `requestRetry` 在网关请求路径上生效，与 sidecar 探测/隔离相互独立。上面的示例显式开启；内置默认值和 `config.example.yaml` 均将 `enabled`、`autoDisable` 设为关闭。任一开关开启后都会启用请求内质量检测与重试。仅首轮请求进行检查；多轮请求直接放行，不执行流式 hold 或响应体检查，因为 Grok 4.7 在多轮 agent 上下文中即使账号健康也不会流式发送 reasoning。首轮流终止前，质量检测器只会等待，不会因 dump 或缺推理判据提前 Withhold；检测到真实 reasoning delta 时可直接 Deliver。到达 hold deadline 后，工具轮和无推理证据的响应放行；有推理证据却没有明文 reasoning 的响应，在可见输出达到阈值或命中 dump 检测时才 Withhold。首轮纯文本终态若没有推理证据，视为模型主动选择不思考：无加密证据，且（协议提供 usage 时）推理 token 为零，就会放行。非流式 Responses 和 Chat 也进行检查；超过 8 MiB 的响应体直接放行、不做检查。非流式 Messages 仅在客户端明确请求 thinking 时检查。流式 Messages 未请求 thinking 时，网关会向 Build 请求 concise reasoning summary 并包含 `reasoning.encrypted_content`（明确禁用 thinking 时除外），再用内部 SSE 注释识别证据和真实推理，不增加可见 thinking block；响应交付前会剥离注释。`autoDisable: true` 会在首次确认缺 thinking 或吞吐降智（soft/hard/burst）时直接禁用账号。管理页面的“自动停用降智账号”控制 `autoDisable`，关闭后恢复 YAML 中 `requestRetry.enabled` 的原有策略。全部仍无推理则按 `onExhausted` 返回 `503 quality_degraded` 或放出最后一枪。上下文压缩同时豁免缺 thinking 和输出速度的账号惩罚。不处理图/视频、stored response 钉账号和 ForcedEgress 探针。
 
 可选的 `requestRetry.recovery` 仅复测因两种缺 thinking 标记而被冷却或停用的 Build 账号。设置 `enabled: true` 并提供专用 `clientKeyId`；未配置 Key 时恢复 worker 会停止并记录 warning。单账号复测间隔不短于 `interval`；连续 `passes` 次 Responses 探测确认真实推理后才恢复账号。其他账号错误不计作失败探测。
+
+`requestRetry.switchProbe` 会在多轮请求转发到近期未验证的 Build 账号前，先发起一次简短的首轮 Responses 探测；客户端多轮请求本身仍跳过常规质量 hold/响应体检查。探测观察到真实 reasoning delta 后，会在 `verifiedTTL` 内视为已验证；探测错误不会惩罚账号，实际请求仍会照常转发。`enabled` 默认开启，验证缓存默认保留 30 分钟，探测超时默认 45 秒。它仍受请求路径质量检测总开关约束，因此内置默认关闭 `enabled` 和 `autoDisable` 时不会发起探测。
 
 ```bash
 docker compose --profile quality-guard up -d --build

@@ -413,11 +413,17 @@ qualityGuard:
       batch: 10
       clientKeyId: 0
       model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s
 ```
 
 `requestRetry` runs on the gateway request path and is independent of the sidecar. The example above explicitly enables it; built-in defaults and `config.example.yaml` leave both `enabled` and `autoDisable` off. Either switch enables request-path quality checks and retries. Only first-turn requests are checked; multi-turn requests are passed through without a quality hold or body inspection because Grok 4.7 does not stream reasoning in multi-turn agent contexts even on healthy accounts. Before a first-turn stream terminates, quality detectors wait rather than withhold unless a real reasoning delta arrives. At the hold deadline, tool turns and responses with no reasoning evidence are delivered; evidence-backed turns without plaintext reasoning can be withheld when they have enough visible output or match a dump detector. For terminal pure-text turns, no reasoning evidence means the model may have chosen not to think: a stream with no encrypted evidence and (where available) zero reported reasoning tokens is delivered. This also applies to non-streaming Responses and Chat requests; bodies over 8 MiB pass through without inspection. Non-streaming Messages requests are checked only when the client explicitly requested thinking. For streaming Messages requests without thinking, the gateway asks Build for a concise reasoning summary and includes `reasoning.encrypted_content`, unless thinking was explicitly disabled, and uses internal SSE comments to recognize evidence and actual reasoning without adding a visible thinking block; those comments are removed before delivery. `autoDisable: true` disables an account on the first confirmed missing-thinking or degraded output-speed hit (soft-TPS, hard-TPS, or buffered-burst). The Account Maintenance switch controls `autoDisable`; turning it off restores the YAML `requestRetry.enabled` policy. If every attempt still has no reasoning, `onExhausted` either returns `503 quality_degraded` or delivers the last body. Context compaction is exempt from both missing-thinking and output-speed account penalties. Image, video, stored-response, and ForcedEgress probe requests are unchanged.
 
 Optional `requestRetry.recovery` probes only Build accounts disabled/cooling for the two missing-thinking markers. Set `enabled: true` and a dedicated `clientKeyId`; with a missing key, recovery stops and logs a warning. Each eligible account is probed no more often than `interval`; `passes` consecutive Responses probes with real reasoning restore it. Other account errors are not counted as a failed pass.
+
+`requestRetry.switchProbe` runs a short first-turn Responses probe before forwarding a multi-turn request to an unverified Build account; the client's multi-turn body is still passed through without the normal quality hold/body check. A successful first-turn reasoning delta verifies that account for `verifiedTTL`; probe errors do not penalize the account and the request proceeds normally. `enabled` defaults to true, with a 30-minute verification TTL and 45-second timeout. It remains gated by request-path quality detection, so stock installations with both `enabled` and `autoDisable` off do not probe.
 
 ```bash
 docker compose --profile quality-guard up -d --build

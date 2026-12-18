@@ -25,6 +25,8 @@ type qualityRecoveryTestAdapter struct {
 	body      io.ReadCloser
 	responses map[uint64]io.ReadCloser
 	attempts  []uint64
+	requests  []provider.ResponseResourceRequest
+	handler   func(context.Context, provider.ResponseResourceRequest) (*provider.Response, error)
 }
 
 type qualityRecoveryTestReadError struct {
@@ -73,12 +75,16 @@ func (a *qualityRecoveryTestAdapter) Definition() provider.Definition {
 	return definition
 }
 
-func (a *qualityRecoveryTestAdapter) ForwardResponse(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+func (a *qualityRecoveryTestAdapter) ForwardResponse(ctx context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
 	body := a.body
 	if a.responses != nil {
 		body = a.responses[request.Credential.ID]
 	}
 	a.attempts = append(a.attempts, request.Credential.ID)
+	a.requests = append(a.requests, request)
+	if a.handler != nil {
+		return a.handler(ctx, request)
+	}
 	return &provider.Response{
 		StatusCode: a.status,
 		Status:     http.StatusText(a.status),
@@ -203,6 +209,9 @@ func TestProbeQualityRecoveryDoesNotObserveAccountHealth(t *testing.T) {
 	passed, err := env.service.ProbeQualityRecovery(context.Background(), before.ID)
 	if err != nil || !passed {
 		t.Fatalf("ProbeQualityRecovery() = %t, %v; want pass", passed, err)
+	}
+	if !env.service.qualityVerified(before.ID, time.Now().UTC(), 30*time.Minute) {
+		t.Fatal("successful recovery probe did not mark account verified")
 	}
 	after, err := env.accounts.Get(context.Background(), before.ID)
 	if err != nil {

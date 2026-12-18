@@ -34,6 +34,7 @@ import (
 	neterrorpkg "github.com/chenyme/grok2api/backend/internal/pkg/neterror"
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestmeta"
 	"github.com/chenyme/grok2api/backend/internal/repository"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -237,6 +238,9 @@ type Service struct {
 	qualityRecoveryMu           sync.Mutex
 	qualityRecoveryState        map[uint64]qualityRecoveryState
 	qualityRecoveryWarned       bool
+	qualityVerifiedMu           sync.Mutex
+	qualityVerifiedAt           map[uint64]time.Time
+	qualitySwitchProbeGroup     singleflight.Group
 }
 
 type teamModelRateLimit struct {
@@ -276,6 +280,7 @@ func NewService(models routeResolver, audits auditRecorder, accounts *accountapp
 		selector: selector, responses: responses, logger: slog.Default(),
 		rateLimits: make(map[string]teamModelRateLimit), rateLimitTeams: make(map[uint64]teamRateLimitObservation),
 		modelSyncing: make(map[uint64]struct{}), qualityRecoveryState: make(map[uint64]qualityRecoveryState),
+		qualityVerifiedAt: make(map[uint64]time.Time),
 	}
 	service.UpdateMaxAttempts(maxAttempts)
 	return service
@@ -1030,11 +1035,14 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	holdCfg := s.qualityRetryConfig()
 	qualityHoldEnabled := shouldHoldQualityStream(input, ownership, route, operation, holdCfg) || input.qualityRecoveryProbe && input.Streaming
 	qualityBodyEnabled := shouldCheckQualityBody(input, ownership, route, operation, holdCfg)
-	if !input.qualityRecoveryProbe && (qualityHoldEnabled || qualityBodyEnabled) && !qualityRequestIsFirstTurn(operation, input.Body) {
+	qualitySwitchProbeEligible := !input.qualityRecoveryProbe && (qualityHoldEnabled || qualityBodyEnabled) && !qualityRequestIsFirstTurn(operation, input.Body)
+	if qualitySwitchProbeEligible {
 		s.logger.Debug("quality_check_skipped_multi_turn", "request_id", input.RequestID, "operation", operation)
 		qualityHoldEnabled = false
 		qualityBodyEnabled = false
 	}
+	qualitySwitchProbeActive := qualitySwitchProbeEligible && holdCfg.SwitchProbe.Enabled && ownership == nil &&
+		input.ForcedAccountID == 0 && !input.qualityRecoveryProbe && route.Provider == accountdomain.ProviderBuild
 	qualityCrossAccountReplay := canReplayQualityHoldAcrossAccounts(input, ownership)
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), ownership != nil || input.ForcedAccountID != 0)
 	idempotencyID, _ := security.NewOpaqueToken(18)
@@ -1236,7 +1244,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	}
 attemptLoop:
 	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
-		if (qualityHoldEnabled || qualityBodyEnabled) && qualityAccountAttempts >= holdCfg.MaxAttempts {
+		if (qualityHoldEnabled || qualityBodyEnabled || qualitySwitchProbeActive) && qualityAccountAttempts >= holdCfg.MaxAttempts {
 			break
 		}
 		var lease *accountLease
@@ -1325,8 +1333,26 @@ attemptLoop:
 			lastFailure = newCredentialUpstreamFailure(err, lease.Credential.ID, lease.Credential.Name)
 			continue
 		}
-		if qualityHoldEnabled || qualityBodyEnabled {
+		if qualityHoldEnabled || qualityBodyEnabled || qualitySwitchProbeActive {
 			qualityAccountAttempts++
+		}
+		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
+			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
+			switch probeResult {
+			case qualitySwitchProbePass:
+				s.markQualityVerified(credential.ID, time.Now().UTC())
+			case qualitySwitchProbeWithheld:
+				s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, holdCfg.AccountCooldown, holdCfg.AutoDisable)
+				lease.Release()
+				lastErr = errQualityDegraded
+				lastFailure = &UpstreamFailure{
+					HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
+					PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
+					Cause: errQualityDegraded,
+				}
+				continue attemptLoop
+			case qualitySwitchProbeError:
+			}
 		}
 		response, err := forwardResponse(lease, credential, lease.Billing)
 		if err != nil {

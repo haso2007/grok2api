@@ -519,6 +519,10 @@ func qualityRetryRuntime(value config.QualityGuardConfig) gateway.QualityRetryRu
 			Passes: retry.Recovery.Passes, Batch: retry.Recovery.Batch,
 			ClientKeyID: retry.Recovery.ClientKeyID, Model: retry.Recovery.Model,
 		},
+		SwitchProbe: gateway.QualitySwitchProbeRuntime{
+			Enabled: retry.SwitchProbe.Enabled, VerifiedTTL: retry.SwitchProbe.VerifiedTTL.Value(),
+			Timeout: retry.SwitchProbe.Timeout.Value(),
+		},
 	}
 }
 

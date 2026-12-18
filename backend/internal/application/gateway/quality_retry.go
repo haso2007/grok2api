@@ -73,6 +73,7 @@ type QualityRetryRuntime struct {
 	MinGenerationMS                 int64
 	FailClosed                      bool
 	Recovery                        QualityRecoveryRuntime
+	SwitchProbe                     QualitySwitchProbeRuntime
 }
 
 type QualityRecoveryRuntime struct {
@@ -82,6 +83,12 @@ type QualityRecoveryRuntime struct {
 	Batch       int
 	ClientKeyID uint64
 	Model       string
+}
+
+type QualitySwitchProbeRuntime struct {
+	Enabled     bool
+	VerifiedTTL time.Duration
+	Timeout     time.Duration
 }
 
 // QualityStreamSignals is the hold classifier input. Tests drive this
@@ -169,6 +176,12 @@ func normalizeQualityRetry(cfg QualityRetryRuntime) QualityRetryRuntime {
 	}
 	if strings.TrimSpace(cfg.Recovery.Model) == "" {
 		cfg.Recovery.Model = "grok-4.7"
+	}
+	if cfg.SwitchProbe.VerifiedTTL <= 0 {
+		cfg.SwitchProbe.VerifiedTTL = 30 * time.Minute
+	}
+	if cfg.SwitchProbe.Timeout <= 0 {
+		cfg.SwitchProbe.Timeout = 45 * time.Second
 	}
 	cfg.OnExhausted = normalizeQualityExhaustionPolicy(cfg.OnExhausted)
 	return cfg
@@ -593,6 +606,9 @@ type qualityRetryDiag struct {
 
 func (s *Service) recordQualityInspection(ctx context.Context, input Input, operation audit.Operation, credential accountdomain.Credential, verdict QualityVerdict, signals QualityStreamSignals, usage Usage, qualityAttempt int, hasNextAccount bool, diag qualityRetryDiag, holdDuration time.Duration, cfg QualityRetryRuntime, auditBase audit.Record, startedAt time.Time, trace *infraegress.Trace, provider accountdomain.Provider) QualityCommit {
 	commit := CommitQualityHold(verdict, qualityAttempt, cfg.MaxAttempts, hasNextAccount, cfg.OnExhausted)
+	if verdict == QualityDeliver && signals.HasReasoningDelta {
+		s.markQualityVerified(credential.ID, time.Now().UTC())
+	}
 	if verdict == QualityWithhold {
 		s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, cfg.AccountCooldown, cfg.AutoDisable)
 	}
@@ -734,6 +750,7 @@ func jsonStringEquals(raw json.RawMessage, want string) bool {
 }
 
 func (s *Service) applyMissingThinkingPenalty(ctx context.Context, requestID string, credential accountdomain.Credential, cooldown time.Duration, autoDisable bool) {
+	s.clearQualityVerified(credential.ID)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer cancel()
 	action, err := s.selector.markMissingThinking(writeCtx, credential, cooldown, autoDisable)

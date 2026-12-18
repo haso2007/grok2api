@@ -2814,7 +2814,8 @@ func TestAttemptLoopQualityFailOpenFallbackAndTotalAttemptCap(t *testing.T) {
 func TestNormalizeQualityRetryDefaults(t *testing.T) {
 	t.Parallel()
 	got := normalizeQualityRetry(QualityRetryRuntime{Enabled: true})
-	if !got.Enabled || got.MaxAttempts != 6 || got.MinOutputTokens != 8 || got.OnExhausted != qualityRetryFailClosed || got.HoldTimeout != 30*time.Second || got.AccountCooldown != 12*time.Hour || got.IdleAccountCooldown != 15*time.Minute || got.MinEncryptedBytes != defaultMinEncryptedBytes || got.EncryptedBytesPerReasoningToken != defaultEncryptedBytesPerReasoningToken || got.Recovery.Interval != 30*time.Minute || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" {
+	if !got.Enabled || got.MaxAttempts != 6 || got.MinOutputTokens != 8 || got.OnExhausted != qualityRetryFailClosed || got.HoldTimeout != 30*time.Second || got.AccountCooldown != 12*time.Hour || got.IdleAccountCooldown != 15*time.Minute || got.MinEncryptedBytes != defaultMinEncryptedBytes || got.EncryptedBytesPerReasoningToken != defaultEncryptedBytesPerReasoningToken || got.Recovery.Interval != 30*time.Minute || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" ||
+		got.SwitchProbe.Enabled || got.SwitchProbe.VerifiedTTL != 30*time.Minute || got.SwitchProbe.Timeout != 45*time.Second {
 		t.Fatalf("defaults = %#v", got)
 	}
 }

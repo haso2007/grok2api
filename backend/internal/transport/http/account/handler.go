@@ -17,6 +17,7 @@ import (
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	accountsyncapp "github.com/chenyme/grok2api/backend/internal/application/accountsync"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
@@ -1514,10 +1515,21 @@ func (h *Handler) refreshDashboardQuota(c *gin.Context) {
 		return
 	}
 	if err := h.service.RefreshDashboardQuota(c.Request.Context(), id); err != nil {
+		if writeDashboardQuotaUnavailableError(c, err) {
+			return
+		}
 		h.writeServiceError(c, "dashboardQuotaSyncFailed", err, http.StatusBadGateway, "未能同步个人 Dashboard 额度")
 		return
 	}
 	h.get(c)
+}
+
+func writeDashboardQuotaUnavailableError(c *gin.Context, err error) bool {
+	if !errors.Is(err, provider.ErrDashboardQuotaUnavailable) {
+		return false
+	}
+	response.Error(c, http.StatusConflict, "dashboardQuotaUnavailable", "该账号没有可用的个人 Dashboard 周额度（需关联 SuperGrok 等周额度套餐的 Web 账号）")
+	return true
 }
 
 func (h *Handler) refreshDashboardQuotas(c *gin.Context) {

@@ -145,6 +145,24 @@ func TestWriteServiceErrorUsesCredentialLimitCodes(t *testing.T) {
 	}
 }
 
+func TestWriteDashboardQuotaUnavailableErrorUsesConflict(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	err := fmt.Errorf("account quota: %w", provider.ErrDashboardQuotaUnavailable)
+
+	if !writeDashboardQuotaUnavailableError(ctx, err) {
+		t.Fatal("expected dashboard quota unavailable error to be handled")
+	}
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"code":"dashboardQuotaUnavailable"`) ||
+		!strings.Contains(recorder.Body.String(), "该账号没有可用的个人 Dashboard 周额度（需关联 SuperGrok 等周额度套餐的 Web 账号）") {
+		t.Fatalf("body = %s", recorder.Body.String())
+	}
+}
+
 func TestCredentialExportRejectsOffsetPagination(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()

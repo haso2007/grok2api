@@ -181,6 +181,7 @@ const billingValidator = hasShape({
   usagePeriodStart: isOptional(isString), usagePeriodEnd: isOptional(isString), billingPeriodStart: isOptional(isString),
   billingPeriodEnd: isOptional(isString), history: isOptional(isArrayOf(billingHistoryValidator)), syncedAt: isString,
 });
+const decodeBilling = createValidatedDecoder<BillingDTO>("billing", billingValidator);
 const quotaValidator = hasShape({
   type: isOneOf("free", "paid", "unknown"), source: isOneOf("unknown", "upstreamBilling", "upstreamExhaustion", "responseModel", "billingProfile", "buildSuperEntitlement"),
   confidence: isOneOf("estimated", "observed", "confirmed", ""), status: isOneOf("active", "waitingReset", "probing"),
@@ -315,6 +316,10 @@ export function previewAccountDeletion(ids: string[], provider: AccountProvider,
 
 export function refreshAccountToken(id: string): Promise<AccountDTO> {
   return apiRequest(`/api/admin/v1/accounts/${id}/refresh-token`, { method: "POST" }, decodeAccount);
+}
+
+export function refreshAccountBilling(id: string): Promise<BillingDTO> {
+  return apiRequest(`/api/admin/v1/accounts/${id}/refresh-billing`, { method: "POST" }, decodeBilling);
 }
 
 export function clearAccountCooldown(id: string): Promise<AccountDTO> {
@@ -466,6 +471,14 @@ async function runAccountTask<T>(path: string, body: BodyInit | object | undefin
 export function refreshDashboardQuotas(provider: AccountProvider, ids?: string[], onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal): Promise<AccountBatchResultDTO> {
   const input = ids ? { provider, ids } : { provider, all: true };
   return runAccountTask("/api/admin/v1/accounts/dashboard/refresh-quotas", input, ["succeeded", "failed"], { onProgress, signal });
+}
+
+export function refreshAccountsQuota(ids: string[], provider: AccountProvider): Promise<{ succeeded: number; failed: number }> {
+  return apiRequest(`/api/admin/v1/accounts/batch/refresh-quotas`, { method: "POST", body: { ids, provider } }, createObjectDecoder("account batch", { succeeded: isNumber, failed: isNumber }));
+}
+
+export function refreshAllAccountBilling(onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal): Promise<AccountBatchResultDTO> {
+  return runAccountTask("/api/admin/v1/accounts/refresh-billing", undefined, ["succeeded", "failed"], { onProgress, signal });
 }
 
 export type DetectBuildAccountsInput =

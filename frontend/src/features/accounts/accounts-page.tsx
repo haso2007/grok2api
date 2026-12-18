@@ -55,9 +55,12 @@ import {
   pollDeviceAuthorization,
   resetAccountsQuota,
   resetAllAccountQuota,
+  refreshAccountBilling,
   refreshAccountsTokens,
   refreshAccountToken,
   refreshAccountDashboardQuota,
+  refreshAccountsQuota,
+  refreshAllAccountBilling,
   refreshDashboardQuotas,
   refreshAllAccountTokens,
   runWebAccountScripts,
@@ -82,7 +85,7 @@ import {
   type WebAccountScriptsInput,
   type DeviceSessionDTO,
 } from "@/features/accounts/accounts-api";
-import { DashboardQuota } from "@/features/accounts/account-quota";
+import { AccountQuota, DashboardQuota } from "@/features/accounts/account-quota";
 import { AccountNameCell } from "@/features/accounts/account-name-cell";
 import { WebAccountScriptsDialog } from "@/features/accounts/web-account-scripts";
 import { WebAccountSettingsDialogs, WebAccountSettingsMenu, type WebAccountConfirmationTarget } from "@/features/accounts/web-account-settings";
@@ -98,6 +101,20 @@ type EgressConfigurationTask = "bind" | "unbind";
 type BuildDetectCounts = Record<BuildDetectItemDTO["outcome"], number>;
 
 const emptyBuildDetectCounts = (): BuildDetectCounts => ({ ok: 0, invalid: 0, failed: 0 });
+
+function buildQuotaPlanTranslationKey(type: string): string {
+  switch (type) {
+    case "free":
+      return "accountType.free";
+    case "super":
+    case "paid":
+      return "accountType.super";
+    case "heavy":
+      return "accountType.heavy";
+    default:
+      return "accountType.pending";
+  }
+}
 
 const egressFilterNodePageSize = 100;
 const egressFilterSourcePageSize = 100;
@@ -511,6 +528,13 @@ export function AccountsPage() {
     onSettled: invalidateAccountData,
   });
 
+  const billingMutation = useMutation({
+    mutationFn: refreshAccountBilling,
+    onSuccess: () => toast.success(t("accounts.billingRefreshed")),
+    onError: showError,
+    onSettled: invalidateAccountData,
+  });
+
   const webConfirmationMutation = useMutation({
     mutationFn: ({ account, action }: WebAccountConfirmationTarget) => {
       if (action === "acceptTerms") return acceptWebAccountTerms(account.id);
@@ -550,6 +574,9 @@ export function AccountsPage() {
       const controller = new AbortController();
       quotaSyncAbortRef.current = controller;
       setQuotaSyncProgress(null);
+      if (targetProvider === "grok_build") {
+        return refreshAllAccountBilling(setQuotaSyncProgress, controller.signal);
+      }
       return refreshDashboardQuotas(targetProvider, undefined, setQuotaSyncProgress, controller.signal);
     },
     onSuccess: (result) => {
@@ -729,7 +756,9 @@ export function AccountsPage() {
   });
 
   const batchDashboardQuotaMutation = useMutation({
-    mutationFn: () => refreshDashboardQuotas(provider, [...selected]),
+    mutationFn: () => provider === "grok_build"
+      ? refreshAccountsQuota([...selected], provider)
+      : refreshDashboardQuotas(provider, [...selected]),
     onSuccess: (result) => {
       clearSelection();
       setBatchQuotaTaskOpen(false);
@@ -1475,13 +1504,20 @@ export function AccountsPage() {
                 items={result?.items ?? []}
                 colSpan={provider === "grok_build" ? 8 : 7}
                 rowHeight={56}
-                renderRow={(account) => (
+                renderRow={(account) => {
+                  const planName = account.dashboardQuota?.planName
+                    ?? (provider === "grok_build" ? t(buildQuotaPlanTranslationKey(account.quota.type)) : undefined);
+                  const canSyncDashboardQuota = account.provider !== "grok_build"
+                    || account.linkedAccounts?.some((linked) => linked.provider === "grok_web");
+                  return (
 	                  <TableRow className="group h-14 [&>td]:py-1.5" key={account.id} data-state={selected.has(account.id) ? "selected" : undefined}>
                     <TableCell className="px-2"><Checkbox checked={selected.has(account.id)} onCheckedChange={(checked) => toggleAccount(account.id, checked === true)} aria-label={t("common.selectItem", { name: account.name })} /></TableCell>
 	                    <TableCell className="min-w-0"><AccountNameCell account={account} /></TableCell>
-                    <TableCell className="text-center"><span className="block truncate text-xs" title={account.dashboardQuota?.planName}>{account.dashboardQuota?.planName ?? t("dashboardQuota.pending")}</span></TableCell>
+                    <TableCell className="text-center"><span className="block truncate text-xs" title={planName}>{planName ?? t("dashboardQuota.pending")}</span></TableCell>
                     <TableCell className="text-center whitespace-nowrap"><AccountStatus account={account} /></TableCell>
-                    <TableCell className={provider === "grok_build" ? undefined : "px-6"}><DashboardQuota quota={account.dashboardQuota} locale={i18n.language} /></TableCell>
+                    <TableCell className={provider === "grok_build" ? undefined : "px-6"}>{provider === "grok_build" && !account.dashboardQuota
+                      ? <AccountQuota quota={account.quota} billing={account.billing} locale={i18n.language} />
+                      : <DashboardQuota quota={account.dashboardQuota} locale={i18n.language} />}</TableCell>
                     {provider === "grok_build" ? <TableCell className="whitespace-nowrap pl-4 text-xs">
                       {account.refreshable ? (
                         <Tooltip>
@@ -1505,19 +1541,21 @@ export function AccountsPage() {
                             />
                           ) : null}
                           {provider === "grok_build" ? <DropdownMenuItem onClick={() => tokenMutation.mutate(account.id)}><RotateCw />{t("accounts.refreshToken")}</DropdownMenuItem> : null}
+                          {account.provider === "grok_build" ? <DropdownMenuItem disabled={billingMutation.isPending} onClick={() => billingMutation.mutate(account.id)}><RefreshCw />{t("accounts.refreshBilling")}</DropdownMenuItem> : null}
                           {account.cooldownUntil && new Date(account.cooldownUntil) > new Date() ? (
                             <DropdownMenuItem onClick={() => clearCooldownMutation.mutate(account.id)} disabled={clearCooldownMutation.isPending}>
                               <TimerOff />{t("accounts.clearCooldown")}
                             </DropdownMenuItem>
                           ) : null}
-                          <DropdownMenuItem disabled={quotaMutation.isPending} onClick={() => quotaMutation.mutate(account.id)}><RefreshCw />{t("dashboardQuota.sync")}</DropdownMenuItem>
+                          {canSyncDashboardQuota ? <DropdownMenuItem disabled={quotaMutation.isPending} onClick={() => quotaMutation.mutate(account.id)}><RefreshCw />{t("dashboardQuota.sync")}</DropdownMenuItem> : null}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => { resetLinkedDeleteState(); setDeleting(account); }}><Trash2 />{t("common.delete")}</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableActionCell>
                   </TableRow>
-                )}
+                  );
+                }}
               />
             )}
           </Table>
@@ -1559,11 +1597,11 @@ export function AccountsPage() {
             <div className="space-y-3">
               <Tabs value={allQuotaTask} onValueChange={(value) => setAllQuotaTask(value as BuildQuotaTask)}>
                 <TabsList className="grid h-10 w-full grid-cols-2 p-1">
-                  <TabsTrigger value="sync" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("dashboardQuota.sync")}</TabsTrigger>
+                  <TabsTrigger value="sync" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("accountCredential.quotaSyncAction")}</TabsTrigger>
                   <TabsTrigger value="reset" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("accountQuotaReset.action")}</TabsTrigger>
                 </TabsList>
               </Tabs>
-              <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(allQuotaTask === "sync" ? "dashboardQuota.syncDescription" : "accountQuotaTask.resetAllDescription")}</p>
+              <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(allQuotaTask === "sync" ? "accountQuotaTask.syncDescription" : "accountQuotaTask.resetAllDescription")}</p>
             </div>
           ) : null}
           <AlertDialogFooter>
@@ -2041,11 +2079,11 @@ export function AccountsPage() {
           <div className="space-y-3">
             <Tabs value={batchQuotaTask} onValueChange={(value) => setBatchQuotaTask(value as BuildQuotaTask)}>
               <TabsList className="grid h-10 w-full grid-cols-2 p-1">
-                <TabsTrigger value="sync" className="h-8 font-normal" disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending}>{t("dashboardQuota.sync")}</TabsTrigger>
+                <TabsTrigger value="sync" className="h-8 font-normal" disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending}>{t("accountCredential.quotaSyncAction")}</TabsTrigger>
                 <TabsTrigger value="reset" className="h-8 font-normal" disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending}>{t("accountQuotaReset.action")}</TabsTrigger>
               </TabsList>
             </Tabs>
-            <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(batchQuotaTask === "sync" ? "dashboardQuota.syncDescription" : "accountQuotaReset.description")}</p>
+            <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(batchQuotaTask === "sync" ? "accountQuotaTask.syncDescription" : "accountQuotaReset.description")}</p>
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>

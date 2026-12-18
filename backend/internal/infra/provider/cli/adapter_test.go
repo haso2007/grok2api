@@ -1290,6 +1290,67 @@ func TestForwardResponsePreservesClaudeCodeMessagesOptions(t *testing.T) {
 	}
 }
 
+func TestForwardResponseMessagesReasoningOptOutSurvivesConversion(t *testing.T) {
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cipher.Encrypt("access-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		options string
+	}{
+		{name: "thinking disabled", options: `"thinking":{"type":"disabled"}`},
+		{name: "zero thinking budget", options: `"thinking":{"type":"enabled","budget_tokens":0}`},
+		{name: "reasoning effort none", options: `"reasoning":{"effort":"none"}`},
+		{name: "output effort none", options: `"output_config":{"effort":"none"}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			adapter := NewAdapter(Config{BaseURL: "https://cli-chat-proxy.grok.com/v1"}, cipher)
+			adapter.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				var payload map[string]json.RawMessage
+				if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				if _, exists := payload["reasoning"]; exists {
+					t.Fatalf("upstream request injected reasoning: %s", payload["reasoning"])
+				}
+				var includes []string
+				if err := json.Unmarshal(payload["include"], &includes); err == nil {
+					for _, include := range includes {
+						if include == "reasoning.encrypted_content" {
+							t.Fatalf("upstream request injected reasoning include: %#v", includes)
+						}
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body:    io.NopCloser(strings.NewReader(`{"id":"resp-opt-out","model":"grok-4.7","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}`)),
+					Request: request,
+				}, nil
+			})
+			metadata := &provider.NormalizedRequestMetadata{}
+			response, err := adapter.ForwardResponse(context.Background(), provider.ResponseResourceRequest{
+				Credential: account.Credential{EncryptedAccessToken: encrypted},
+				Method:     http.MethodPost, Path: "/responses", Model: "grok-4.7", NormalizeBody: true,
+				Operation: conversation.OperationMessages, NormalizedMetadata: metadata,
+				Body: []byte(`{"model":"public","max_tokens":64,` + test.options + `,"messages":[{"role":"user","content":"hello"}]}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if !metadata.ReasoningDisabled {
+				t.Fatal("original Messages opt-out was not propagated to normalization")
+			}
+		})
+	}
+}
+
 func TestForwardResponseMapsClaudeCodeWebSearchEndToEnd(t *testing.T) {
 	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	if err != nil {

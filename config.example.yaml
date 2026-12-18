@@ -183,3 +183,14 @@ qualityGuard:
     idleAccountCooldown: 15m
     minEncryptedBytes: 256
     encryptedBytesPerReasoningToken: 4
+    recovery:
+      enabled: false
+      interval: 30m
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s

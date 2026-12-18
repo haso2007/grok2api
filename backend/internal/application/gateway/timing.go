@@ -113,11 +113,15 @@ func newFirstTokenTimer(started time.Time) *firstTokenTimer {
 }
 
 func (t *firstTokenTimer) mark() {
+	t.markAt(time.Now())
+}
+
+func (t *firstTokenTimer) markAt(at time.Time) {
 	if t == nil {
 		return
 	}
 	t.once.Do(func() {
-		elapsedMS := max(int64(0), time.Since(t.started).Milliseconds())
+		elapsedMS := max(int64(0), at.Sub(t.started).Milliseconds())
 		t.encoded.Store(elapsedMS + 1)
 	})
 }

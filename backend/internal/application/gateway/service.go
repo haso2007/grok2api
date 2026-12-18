@@ -34,6 +34,7 @@ import (
 	neterrorpkg "github.com/chenyme/grok2api/backend/internal/pkg/neterror"
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestmeta"
 	"github.com/chenyme/grok2api/backend/internal/repository"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -127,7 +128,8 @@ type Input struct {
 	// operator visibility without changing routing or Provider semantics.
 	auditOperation audit.Operation
 	// skipQualityHold is set only by trusted gateway-side request classifiers.
-	skipQualityHold bool
+	skipQualityHold      bool
+	qualityRecoveryProbe bool
 	// ForcedEgressNodeID is an internal-only administrator probe constraint.
 	// Public inference handlers never populate it.
 	ForcedEgressNodeID uint64
@@ -233,6 +235,12 @@ type Service struct {
 	modelSyncing                map[uint64]struct{}
 	markBuildChatDeniedAsReauth atomic.Bool
 	qualityRetry                atomic.Pointer[QualityRetryRuntime]
+	qualityRecoveryMu           sync.Mutex
+	qualityRecoveryState        map[uint64]qualityRecoveryState
+	qualityRecoveryWarned       bool
+	qualityVerifiedMu           sync.Mutex
+	qualityVerifiedAt           map[uint64]time.Time
+	qualitySwitchProbeGroup     singleflight.Group
 }
 
 type teamModelRateLimit struct {
@@ -271,7 +279,8 @@ func NewService(models routeResolver, audits auditRecorder, accounts *accountapp
 		models: models, audits: audits, accounts: accounts, clientKeys: clientKeys, providers: providers,
 		selector: selector, responses: responses, logger: slog.Default(),
 		rateLimits: make(map[string]teamModelRateLimit), rateLimitTeams: make(map[uint64]teamRateLimitObservation),
-		modelSyncing: make(map[uint64]struct{}),
+		modelSyncing: make(map[uint64]struct{}), qualityRecoveryState: make(map[uint64]qualityRecoveryState),
+		qualityVerifiedAt: make(map[uint64]time.Time),
 	}
 	service.UpdateMaxAttempts(maxAttempts)
 	return service
@@ -1024,7 +1033,16 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	// identity. Retrying the same pinned account would provide neither failover
 	// nor new evidence and can multiply a slow/failing probe.
 	holdCfg := s.qualityRetryConfig()
-	qualityHoldEnabled := shouldHoldQualityStream(input, ownership, route, operation, holdCfg)
+	qualityHoldEnabled := shouldHoldQualityStream(input, ownership, route, operation, holdCfg) || input.qualityRecoveryProbe && input.Streaming
+	qualityBodyEnabled := shouldCheckQualityBody(input, ownership, route, operation, holdCfg)
+	qualitySwitchProbeEligible := !input.qualityRecoveryProbe && (qualityHoldEnabled || qualityBodyEnabled) && !qualityRequestIsFirstTurn(operation, input.Body)
+	if qualitySwitchProbeEligible {
+		s.logger.Debug("quality_check_skipped_multi_turn", "request_id", input.RequestID, "operation", operation)
+		qualityHoldEnabled = false
+		qualityBodyEnabled = false
+	}
+	qualitySwitchProbeActive := qualitySwitchProbeEligible && holdCfg.SwitchProbe.Enabled && ownership == nil &&
+		input.ForcedAccountID == 0 && !input.qualityRecoveryProbe && route.Provider == accountdomain.ProviderBuild
 	qualityCrossAccountReplay := canReplayQualityHoldAcrossAccounts(input, ownership)
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), ownership != nil || input.ForcedAccountID != 0)
 	idempotencyID, _ := security.NewOpaqueToken(18)
@@ -1052,6 +1070,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	normalizedMetadata := &provider.NormalizedRequestMetadata{}
 	responseStartedAt := startedAt
 	transientRetry := 0
+	observeAccountHealth := !input.qualityRecoveryProbe
 	forwardResponse := func(lease *accountLease, credential accountdomain.Credential, billing *accountdomain.Billing) (*provider.Response, error) {
 		started := time.Now()
 		responseStartedAt = started
@@ -1077,9 +1096,11 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 				// HTTP 状态码保留线上真实值；流在 2xx 响应头之后失败时由 errorCode
 				// 决定最终结果，避免把协议状态与业务结果混为一谈。
 				successful := auditRequestSucceeded(response.StatusCode, errorCode)
-				lease.completeSelectorObservation(successful)
+				if observeAccountHealth {
+					lease.completeSelectorObservation(successful)
+				}
 				budget := newFinalizationBudget(string(operation), string(route.Provider))
-				if isUpstreamStreamFailure(errorCode) {
+				if observeAccountHealth && isUpstreamStreamFailure(errorCode) {
 					status, retryAfter := streamFailureHealthPenalty(errorCode, usage, s.qualityRetryConfig().IdleAccountCooldown)
 					if err := budget.run("account_health", finalizationHealthBudget, func(stageCtx context.Context) error {
 						return s.selector.MarkFailureAfterSuccess(stageCtx, credential, status, retryAfter)
@@ -1134,10 +1155,12 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 				}
 				record.CreatedAt = now
 				applyAuditEgress(&record, egressTrace, route.Provider)
-				if err := budget.run("quality_disable", finalizationHealthBudget, func(stageCtx context.Context) error {
-					return s.applyOutputSpeedPenalty(stageCtx, record, credential, holdCfg, input.ForcedEgressNodeID != 0)
-				}); err != nil {
-					s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
+				if observeAccountHealth {
+					if err := budget.run("quality_disable", finalizationHealthBudget, func(stageCtx context.Context) error {
+						return s.applyOutputSpeedPenalty(stageCtx, record, credential, holdCfg, input.ForcedEgressNodeID != 0)
+					}); err != nil {
+						s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
+					}
 				}
 				if supportsStoredResponses && operation == audit.OperationResponses && responseID != "" && successful {
 					err := budget.run("response_ownership", finalizationOwnershipBudget, func(stageCtx context.Context) error {
@@ -1205,6 +1228,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		credential        accountdomain.Credential
 		usage             Usage
 		upstreamStartedAt time.Time
+		firstOutputAt     time.Time
 	}
 	var fallback *qualityFallback
 	discardFallback := func(recordDegraded bool) {
@@ -1220,14 +1244,16 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	}
 attemptLoop:
 	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
-		if qualityHoldEnabled && qualityAccountAttempts >= holdCfg.MaxAttempts {
+		if (qualityHoldEnabled || qualityBodyEnabled || qualitySwitchProbeActive) && qualityAccountAttempts >= holdCfg.MaxAttempts {
 			break
 		}
 		var lease *accountLease
 		var err error
 		selectionStarted := time.Now()
 		if input.ForcedAccountID != 0 {
-			if input.ForcedEgressNodeID == 0 {
+			if input.qualityRecoveryProbe {
+				lease, err = s.selector.AcquirePinnedForQualityRecovery(ctx, route.Provider, input.ForcedAccountID, route.ID, route.UpstreamModel, quotaMode, accountScope)
+			} else if input.ForcedEgressNodeID == 0 {
 				err = &SelectionUnavailableError{Reason: SelectionNoAccounts}
 			} else {
 				lease, err = s.selector.AcquirePinnedForQualityProbe(ctx, route.Provider, input.ForcedAccountID, route.ID, route.UpstreamModel, quotaMode, accountScope)
@@ -1307,8 +1333,31 @@ attemptLoop:
 			lastFailure = newCredentialUpstreamFailure(err, lease.Credential.ID, lease.Credential.Name)
 			continue
 		}
-		if qualityHoldEnabled {
+		if qualityHoldEnabled || qualityBodyEnabled {
 			qualityAccountAttempts++
+		}
+		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
+			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
+			switch probeResult {
+			case qualitySwitchProbePass:
+				s.markQualityVerified(credential.ID, time.Now().UTC())
+			case qualitySwitchProbeWithheld:
+				qualityAccountAttempts++
+				s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, holdCfg.AccountCooldown, holdCfg.AutoDisable)
+				if holdCfg.OnExhausted == qualityRetryFailOpen && qualityAccountAttempts >= holdCfg.MaxAttempts {
+					s.logger.Warn("quality_switch_probe_fail_open", "request_id", input.RequestID, "account_id", credential.ID)
+				} else {
+					lease.Release()
+					lastErr = errQualityDegraded
+					lastFailure = &UpstreamFailure{
+						HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
+						PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
+						Cause: errQualityDegraded,
+					}
+					continue attemptLoop
+				}
+			case qualitySwitchProbeError:
+			}
 		}
 		response, err := forwardResponse(lease, credential, lease.Billing)
 		if err != nil {
@@ -1317,6 +1366,10 @@ attemptLoop:
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				lastFailure = &UpstreamFailure{HTTPStatus: 499, Code: "request_canceled", PublicMessage: "请求已取消", AccountID: credential.ID, AccountName: credential.Name, Cause: firstError(ctx.Err(), err)}
 				break
+			}
+			if input.qualityRecoveryProbe {
+				lastFailure = newTransportUpstreamFailure(err, credential.ID, credential.Name)
+				break attemptLoop
 			}
 			if isSSOCredentialRejected(err, credential) {
 				s.markSSOCredentialRejected(ctx, credential, fmt.Sprintf("%s SSO credential rejected", credential.Provider))
@@ -1355,6 +1408,13 @@ attemptLoop:
 			continue
 		}
 	handleResponse:
+		if input.qualityRecoveryProbe && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+			_ = response.Body.Close()
+			lease.Release()
+			lastErr = fmt.Errorf("质量恢复探测上游返回 %d", response.StatusCode)
+			lastFailure = newHTTPUpstreamFailure(response.StatusCode, nil, credential.ID, credential.Name)
+			break attemptLoop
+		}
 		if response.ModelCatalogChanged {
 			s.queueAccountModelSync(credential.ID)
 		}
@@ -1600,10 +1660,64 @@ attemptLoop:
 			}
 			continue
 		}
+		var heldFirstOutputAt time.Time
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
-			s.selector.markSuccess(ctx, credential, lease.QuotaProbe)
+			if observeAccountHealth {
+				s.selector.markSuccess(ctx, credential, lease.QuotaProbe)
+			}
+			if qualityBodyEnabled {
+				inspectionStarted := time.Now()
+				body, inspection, checked, peekErr := peekQualityBody(response.Body, operation, holdCfg.MinOutputTokens)
+				response.Body = body
+				if peekErr != nil {
+					s.logger.Warn("quality_body_read_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", peekErr)
+				}
+				if checked {
+					retryDiag := qualityRetryDiag{
+						CrossAccountReplay: qualityCrossAccountReplay,
+						RoutingHasNext:     attemptPolicy.hasNext(attempt),
+						HasCandidate:       selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted),
+						Pinned:             ownership != nil || input.ForcedAccountID != 0,
+					}
+					hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
+					if hasNextAccount {
+						hasNextAccount = selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted)
+					}
+					commit := s.recordQualityInspection(ctx, input, operation, credential, inspection.verdict, inspection.signals, inspection.usage, qualityAccountAttempts-1, hasNextAccount, retryDiag, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
+					if commit.Audit && !(commit.Action == QualityActionRetry && holdCfg.OnExhausted == qualityRetryFailOpen) {
+						failureAttempts.captureQualityDegraded(credential, responseStartedAt)
+					}
+					switch commit.Action {
+					case QualityActionRetry:
+						if holdCfg.OnExhausted == qualityRetryFailOpen {
+							discardFallback(true)
+							fallback = &qualityFallback{
+								response: response, lease: lease, credential: credential,
+								usage: inspection.usage, upstreamStartedAt: responseStartedAt,
+							}
+							lease.completeSelectorObservation(true)
+							lease.Release()
+						} else {
+							_ = response.Body.Close()
+							lease.Release()
+						}
+						lastErr = errQualityDegraded
+						lastFailure = &UpstreamFailure{HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded, PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name, Cause: errQualityDegraded}
+						continue
+					case QualityActionReject:
+						_ = response.Body.Close()
+						lease.Release()
+						lastErr = errQualityDegraded
+						lastFailure = &UpstreamFailure{HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded, PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name, Cause: errQualityDegraded}
+						break attemptLoop
+					case QualityActionDeliverLast, QualityActionDeliver:
+						discardFallback(true)
+					}
+				}
+			}
 			if qualityHoldEnabled {
-				replay, verdict, peekUsage, _, peekErr := peekQualityStream(ctx, response.Body, qualityProtocolForOperation(operation), holdCfg)
+				inspectionStarted := time.Now()
+				replay, verdict, peekUsage, _, signals, peekErr := peekQualityStreamDetailed(ctx, response.Body, qualityProtocolForOperation(operation), holdCfg)
 				if peekErr != nil {
 					if replay != nil {
 						_ = replay.Close()
@@ -1623,10 +1737,12 @@ attemptLoop:
 							logPrefix = "quality_peek_empty"
 						}
 						writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
-						if markErr := s.selector.MarkFailureAfterSuccess(writeCtx, credential, http.StatusGatewayTimeout, holdCfg.IdleAccountCooldown); markErr != nil {
-							s.logger.Warn(logPrefix+"_cooldown_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", markErr)
-						} else {
-							s.logger.Warn(logPrefix+"_retry", "request_id", input.RequestID, "account_id", credential.ID, "cooldown", holdCfg.IdleAccountCooldown)
+						if observeAccountHealth {
+							if markErr := s.selector.MarkFailureAfterSuccess(writeCtx, credential, http.StatusGatewayTimeout, holdCfg.IdleAccountCooldown); markErr != nil {
+								s.logger.Warn(logPrefix+"_cooldown_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", markErr)
+							} else {
+								s.logger.Warn(logPrefix+"_retry", "request_id", input.RequestID, "account_id", credential.ID, "cooldown", holdCfg.IdleAccountCooldown)
+							}
 						}
 						writeCancel()
 					}
@@ -1639,24 +1755,41 @@ attemptLoop:
 					continue
 				}
 				response.Body = replay
+				if input.qualityRecoveryProbe {
+					if verdict != QualityDeliver || !signals.HasReasoningDelta {
+						lease.Release()
+						_ = response.Body.Close()
+						s.cancelBillingReservation(eventID)
+						return nil, errQualityRecoveryWithheld
+					}
+					if firstToken != nil && !signals.FirstOutputAt.IsZero() {
+						firstToken.markAt(signals.FirstOutputAt)
+					}
+					return handoffResponse(response, lease, credential, responseStartedAt), nil
+				}
+				retryDiag := qualityRetryDiag{
+					CrossAccountReplay: qualityCrossAccountReplay,
+					RoutingHasNext:     attemptPolicy.hasNext(attempt),
+					HasCandidate:       selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted),
+					Pinned:             ownership != nil || input.ForcedAccountID != 0,
+				}
 				hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
 				if hasNextAccount {
 					hasNextAccount = selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted)
 				}
-				commit := CommitQualityHold(verdict, qualityAccountAttempts-1, holdCfg.MaxAttempts, hasNextAccount, holdCfg.OnExhausted)
-				if verdict == QualityWithhold {
-					s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, holdCfg.AccountCooldown, holdCfg.AutoDisable)
-				}
+				commit := s.recordQualityInspection(ctx, input, operation, credential, verdict, signals, peekUsage, qualityAccountAttempts-1, hasNextAccount, retryDiag, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
 				deferFailOpenAudit := commit.Action == QualityActionRetry && holdCfg.OnExhausted == qualityRetryFailOpen
 				if commit.Audit && !deferFailOpenAudit {
-					s.recordQualityDegraded(ctx, auditBase, credential, peekUsage, startedAt, egressTrace, route.Provider)
 					failureAttempts.captureQualityDegraded(credential, responseStartedAt)
 				}
 				switch commit.Action {
 				case QualityActionRetry:
 					if deferFailOpenAudit {
 						discardFallback(true)
-						fallback = &qualityFallback{response: response, lease: lease, credential: credential, usage: peekUsage, upstreamStartedAt: responseStartedAt}
+						fallback = &qualityFallback{
+							response: response, lease: lease, credential: credential, usage: peekUsage,
+							upstreamStartedAt: responseStartedAt, firstOutputAt: signals.FirstOutputAt,
+						}
 						lease.completeSelectorObservation(true)
 						lease.Release()
 					} else {
@@ -1684,9 +1817,11 @@ attemptLoop:
 					break attemptLoop
 				case QualityActionDeliverLast:
 					discardFallback(true)
+					heldFirstOutputAt = signals.FirstOutputAt
 					s.logger.Info("quality_degraded_deliver_last", "request_id", input.RequestID, "account_id", credential.ID, "quality_attempt", qualityAccountAttempts, "output_tokens", peekUsage.OutputTokens)
 				case QualityActionDeliver:
 					discardFallback(true)
+					heldFirstOutputAt = signals.FirstOutputAt
 				}
 				if !commit.KeepBody {
 					_ = response.Body.Close()
@@ -1694,7 +1829,7 @@ attemptLoop:
 					break attemptLoop
 				}
 			}
-			if diagnostic := response.RecoveredPrimaryFailure; diagnostic != nil {
+			if diagnostic := response.RecoveredPrimaryFailure; diagnostic != nil && observeAccountHealth {
 				recoveredFailure := newHTTPUpstreamFailure(diagnostic.StatusCode, diagnostic.Body, credential.ID, credential.Name)
 				if recoveredFailure.AccountBlocked || (credential.Provider == accountdomain.ProviderBuild && s.shouldInvalidateBuildForbidden(recoveredFailure)) {
 					reason := fmt.Sprintf("%s primary endpoint denied account access", credential.Provider)
@@ -1711,7 +1846,13 @@ attemptLoop:
 			selected := fallback
 			fallback = nil
 			s.logger.Info("quality_degraded_fallback", "request_id", input.RequestID, "account_id", selected.credential.ID, "quality_attempts", qualityAccountAttempts)
+			if firstToken != nil && !selected.firstOutputAt.IsZero() {
+				firstToken.markAt(selected.firstOutputAt)
+			}
 			return handoffResponse(selected.response, selected.lease, selected.credential, selected.upstreamStartedAt), nil
+		}
+		if firstToken != nil && !heldFirstOutputAt.IsZero() {
+			firstToken.markAt(heldFirstOutputAt)
 		}
 		return handoffResponse(response, lease, credential, responseStartedAt), nil
 	}
@@ -1720,6 +1861,9 @@ attemptLoop:
 			selected := fallback
 			fallback = nil
 			s.logger.Info("quality_degraded_fallback", "request_id", input.RequestID, "account_id", selected.credential.ID, "quality_attempts", qualityAccountAttempts)
+			if firstToken != nil && !selected.firstOutputAt.IsZero() {
+				firstToken.markAt(selected.firstOutputAt)
+			}
 			return handoffResponse(selected.response, selected.lease, selected.credential, selected.upstreamStartedAt), nil
 		}
 		discardFallback(true)

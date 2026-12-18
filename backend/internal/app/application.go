@@ -514,6 +514,15 @@ func qualityRetryRuntime(value config.QualityGuardConfig) gateway.QualityRetryRu
 		HardTPS:                         value.HardTPS,
 		MinGenerationMS:                 value.MinimumGenerationWindow.Value().Milliseconds(),
 		FailClosed:                      value.FailClosed,
+		Recovery: gateway.QualityRecoveryRuntime{
+			Enabled: retry.Recovery.Enabled, Interval: retry.Recovery.Interval.Value(),
+			Passes: retry.Recovery.Passes, Batch: retry.Recovery.Batch,
+			ClientKeyID: retry.Recovery.ClientKeyID, Model: retry.Recovery.Model,
+		},
+		SwitchProbe: gateway.QualitySwitchProbeRuntime{
+			Enabled: retry.SwitchProbe.Enabled, VerifiedTTL: retry.SwitchProbe.VerifiedTTL.Value(),
+			Timeout: retry.SwitchProbe.Timeout.Value(),
+		},
 	}
 }
 
@@ -621,6 +630,10 @@ func (a *Application) Run(ctx context.Context) error {
 	})
 	startBackground("quota_recovery", func(taskCtx context.Context) error {
 		a.quotaRecovery.Run(taskCtx)
+		return nil
+	})
+	startBackground("quality_request_recovery", func(taskCtx context.Context) error {
+		a.gateway.RunQualityRecovery(taskCtx)
 		return nil
 	})
 	startBackground("quota_refresh", func(taskCtx context.Context) error {

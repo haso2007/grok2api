@@ -1046,6 +1046,21 @@ func (r *AccountRepository) GetCredentialMaterial(ctx context.Context, accountID
 	return toCredentialMaterialDomain(row, provider), nil
 }
 
+func (r *AccountRepository) GetQualityRecoveryCredentialMaterial(ctx context.Context, accountID uint64, now time.Time) (account.CredentialMaterial, error) {
+	var row accountCredentialModel
+	if err := r.db.db.WithContext(ctx).
+		Table("account_credentials AS credential").
+		Select("credential.*").
+		Joins("JOIN provider_accounts AS account ON account.id = credential.account_id").
+		Where("credential.account_id = ? AND account.provider = ? AND account.auth_status = ?", accountID, account.ProviderBuild, account.AuthStatusActive).
+		Where("((account.last_error = ? AND account.cooldown_until > ? AND account.enabled = ?) OR (account.last_error = ? AND account.enabled = ?))",
+			account.LastErrorMissingThinking, now.UTC(), true, account.LastErrorMissingThinkingDisabled, false).
+		Take(&row).Error; err != nil {
+		return account.CredentialMaterial{}, mapError(err)
+	}
+	return toCredentialMaterialDomain(row, account.ProviderBuild), nil
+}
+
 func (r *AccountRepository) LinkWebToBuild(ctx context.Context, webAccountID, buildAccountID uint64) error {
 	if webAccountID == 0 || buildAccountID == 0 || webAccountID == buildAccountID {
 		return repository.ErrConflict
@@ -1835,6 +1850,122 @@ func (r *AccountRepository) ListReauthAccountIDsByLastError(ctx context.Context,
 	return ids, mapError(err)
 }
 
+func (r *AccountRepository) ListQualityRecoveryCandidates(ctx context.Context, now time.Time, afterID uint64, limit int) ([]account.Credential, error) {
+	if limit < 1 {
+		limit = 100
+	}
+	var rows []accountModel
+	err := r.db.db.WithContext(ctx).Preload("Credential").Preload("WebProfile").
+		Where("provider = ? AND auth_status = ?", account.ProviderBuild, account.AuthStatusActive).
+		Where("((last_error = ? AND cooldown_until > ? AND enabled = ?) OR (last_error = ? AND enabled = ?))",
+			account.LastErrorMissingThinking, now.UTC(), true, account.LastErrorMissingThinkingDisabled, false).
+		Where("id > ?", afterID).Order("id ASC").Limit(limit).Find(&rows).Error
+	if err != nil {
+		return nil, mapError(err)
+	}
+	values := make([]account.Credential, 0, len(rows))
+	for _, row := range rows {
+		values = append(values, toAccountDomain(row))
+	}
+	return values, nil
+}
+
+func (r *AccountRepository) GetQualityRecoveryRoutingCandidate(ctx context.Context, accountID, modelRouteID uint64, upstreamModel, quotaMode string, now time.Time) (account.RoutingCandidate, error) {
+	value, err := r.Get(ctx, accountID)
+	if err != nil {
+		return account.RoutingCandidate{}, err
+	}
+	if value.Provider != account.ProviderBuild || value.AuthStatus != account.AuthStatusActive ||
+		(value.LastError != account.LastErrorMissingThinking && value.LastError != account.LastErrorMissingThinkingDisabled) {
+		return account.RoutingCandidate{}, repository.ErrNotFound
+	}
+	candidate := account.RoutingCandidate{Credential: value}
+	if billings, loadErr := r.GetBillings(ctx, []uint64{accountID}); loadErr != nil {
+		return account.RoutingCandidate{}, loadErr
+	} else if billing, exists := billings[accountID]; exists {
+		candidate.Billing = &billing
+	}
+	if recoveries, loadErr := r.GetQuotaRecoveries(ctx, []uint64{accountID}); loadErr != nil {
+		return account.RoutingCandidate{}, loadErr
+	} else if recovery, exists := recoveries[accountID]; exists {
+		candidate.QuotaRecovery = &recovery
+	}
+	if windows, loadErr := r.GetQuotaWindows(ctx, []uint64{accountID}); loadErr != nil {
+		return account.RoutingCandidate{}, loadErr
+	} else {
+		for _, window := range windows[accountID] {
+			if window.Mode == quotaMode {
+				candidate.QuotaWindow = &window
+				break
+			}
+		}
+	}
+
+	boundIDs, err := r.listRoutingBoundAccountIDs(ctx, account.ProviderBuild, modelRouteID, upstreamModel)
+	if err != nil {
+		return account.RoutingCandidate{}, err
+	}
+	if len(boundIDs) > 0 {
+		candidate.ModelCapabilityKnown = true
+		for _, boundID := range boundIDs {
+			if boundID == accountID {
+				candidate.SupportsModel = true
+				break
+			}
+		}
+	} else if strings.TrimSpace(upstreamModel) != "" {
+		var syncState accountModelSyncStateModel
+		err := r.db.db.WithContext(ctx).
+			Where("account_id = ? AND last_success_at IS NOT NULL", accountID).
+			First(&syncState).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return account.RoutingCandidate{}, err
+		}
+		candidate.ModelCapabilityKnown = err == nil
+		if candidate.ModelCapabilityKnown {
+			var count int64
+			if err := r.db.db.WithContext(ctx).Model(&accountModelCapabilityModel{}).
+				Where("account_id = ? AND upstream_model = ?", accountID, upstreamModel).
+				Count(&count).Error; err != nil {
+				return account.RoutingCandidate{}, err
+			}
+			candidate.SupportsModel = count > 0
+		}
+	}
+
+	if strings.TrimSpace(upstreamModel) != "" {
+		var block accountModelQuotaBlockModel
+		err := r.db.db.WithContext(ctx).
+			Where("account_id = ? AND upstream_model = ? AND cooldown_until > ?", accountID, upstreamModel, now.UTC()).
+			First(&block).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return account.RoutingCandidate{}, err
+		}
+		if err == nil {
+			candidate.ModelQuotaBlock = &account.ModelQuotaBlock{
+				AccountID: accountID, UpstreamModel: block.UpstreamModel, Reason: block.Reason,
+				CooldownUntil: block.CooldownUntil.UTC(), UpdatedAt: block.UpdatedAt.UTC(),
+			}
+		}
+	}
+	var egressBlocks []accountEgressLeaseBlockModel
+	if err := r.db.db.WithContext(ctx).
+		Where("account_id = ? AND cooldown_until > ?", accountID, now.UTC()).
+		Find(&egressBlocks).Error; err != nil {
+		return account.RoutingCandidate{}, err
+	}
+	for _, row := range egressBlocks {
+		if value.EgressNodeID != 0 && value.EgressNodeID != row.NodeID {
+			continue
+		}
+		block := egressLeaseBlockFromModel(row)
+		if candidate.EgressLeaseBlock == nil || block.CooldownUntil.After(candidate.EgressLeaseBlock.CooldownUntil) {
+			candidate.EgressLeaseBlock = &block
+		}
+	}
+	return candidate, nil
+}
+
 func (r *AccountRepository) ListAutoCleanReauthCandidates(ctx context.Context, markedBefore time.Time, includeDisabled bool, afterID uint64, limit int) ([]uint64, error) {
 	if limit < 1 {
 		limit = 100
@@ -2076,7 +2207,11 @@ func (r *AccountRepository) UpdateTokens(ctx context.Context, id uint64, accessT
 		if err := tx.Model(&accountCredentialModel{}).Where("account_id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		return tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{"auth_status": string(account.AuthStatusActive), "last_error": "", "reauth_marked_at": nil}).Error
+		return tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{
+			"auth_status":      string(account.AuthStatusActive),
+			"last_error":       gorm.Expr("CASE WHEN last_error IN (?, ?) THEN last_error ELSE ? END", account.LastErrorMissingThinking, account.LastErrorMissingThinkingDisabled, ""),
+			"reauth_marked_at": nil,
+		}).Error
 	}); err != nil {
 		return account.Credential{}, err
 	}

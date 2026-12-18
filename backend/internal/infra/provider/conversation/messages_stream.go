@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"io"
 	"sort"
 	"strings"
 )
@@ -56,7 +57,20 @@ func (c *streamConverter) thinkingStart(itemID string) error {
 }
 
 func (c *streamConverter) thinkingDelta(delta string) error {
-	if c.operation != OperationMessages || !c.options.AnthropicThinking {
+	if c.operation != OperationMessages {
+		return nil
+	}
+	if !c.options.AnthropicThinking {
+		if strings.TrimSpace(delta) == "" || c.reasoningDeltaMarked {
+			return nil
+		}
+		if err := c.start(); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(c.writer, ": grok2api-reasoning-delta\n\n"); err != nil {
+			return err
+		}
+		c.reasoningDeltaMarked = true
 		return nil
 	}
 	if err := c.thinkingStart(""); err != nil {

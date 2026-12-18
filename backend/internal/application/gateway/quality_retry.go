@@ -47,8 +47,10 @@ const (
 )
 
 var (
-	errQualityDegraded    = errors.New("上游响应缺少推理")
-	errQualityEmptyStream = errors.New("上游流式响应为空")
+	qualityMaxHoldDuration     = 120 * time.Second
+	errQualityDegraded         = errors.New("上游响应缺少推理")
+	errQualityEmptyStream      = errors.New("上游流式响应为空")
+	errQualityRecoveryWithheld = errors.New("质量恢复探测未发现真实推理")
 )
 
 // QualityRetryRuntime is the isolated request-path withhold/retry policy.
@@ -70,13 +72,32 @@ type QualityRetryRuntime struct {
 	HardTPS                         float64
 	MinGenerationMS                 int64
 	FailClosed                      bool
+	Recovery                        QualityRecoveryRuntime
+	SwitchProbe                     QualitySwitchProbeRuntime
+}
+
+type QualityRecoveryRuntime struct {
+	Enabled     bool
+	Interval    time.Duration
+	Passes      int
+	Batch       int
+	ClientKeyID uint64
+	Model       string
+}
+
+type QualitySwitchProbeRuntime struct {
+	Enabled     bool
+	VerifiedTTL time.Duration
+	Timeout     time.Duration
 }
 
 // QualityStreamSignals is the hold classifier input. Tests drive this
 // directly and via ObserveQualityChunk on SSE fixtures.
 type QualityStreamSignals struct {
+	Protocol          string
 	HasThinking       bool
 	HasReasoningDelta bool
+	ToolOutput        bool
 	// ReasoningStarted is an empty reasoning item or the Chat SSE stub
 	// `: grok2api-reasoning-start`. That is not proof of thinking: 降智
 	// still emits the stub, then dumps visible tokens with usage 0.
@@ -88,6 +109,7 @@ type QualityStreamSignals struct {
 	EncryptedFloor   int64
 	UsageReported    bool
 	FirstVisible     bool
+	FirstOutputAt    time.Time
 	VisibleFlushMS   int64
 	Terminal         bool
 	HoldExpired      bool
@@ -142,6 +164,24 @@ func normalizeQualityRetry(cfg QualityRetryRuntime) QualityRetryRuntime {
 	}
 	if cfg.MinGenerationMS <= 0 {
 		cfg.MinGenerationMS = audit.DefaultDegradeMinGenMS
+	}
+	if cfg.Recovery.Interval <= 0 {
+		cfg.Recovery.Interval = 30 * time.Minute
+	}
+	if cfg.Recovery.Passes <= 0 {
+		cfg.Recovery.Passes = 2
+	}
+	if cfg.Recovery.Batch <= 0 {
+		cfg.Recovery.Batch = 10
+	}
+	if strings.TrimSpace(cfg.Recovery.Model) == "" {
+		cfg.Recovery.Model = "grok-4.7"
+	}
+	if cfg.SwitchProbe.VerifiedTTL <= 0 {
+		cfg.SwitchProbe.VerifiedTTL = 30 * time.Minute
+	}
+	if cfg.SwitchProbe.Timeout <= 0 {
+		cfg.SwitchProbe.Timeout = 45 * time.Second
 	}
 	cfg.OnExhausted = normalizeQualityExhaustionPolicy(cfg.OnExhausted)
 	return cfg
@@ -278,16 +318,64 @@ func qualityIsCipherDrool(sig QualityStreamSignals, minOutput int64) bool {
 	return false
 }
 
+func qualityIsDump(sig QualityStreamSignals, minOutput int64) bool {
+	return qualityIsBurstDump(sig, minOutput) ||
+		qualityIsCipherDrool(sig, minOutput) ||
+		qualityIsFakeEncryptedDump(sig, minOutput) ||
+		qualityIsFastReasoningRatioDump(sig)
+}
+
 // ClassifyQualityHold decides whether a held stream may be forwarded.
-// Dump detectors run first so plaintext thinking cannot veto a 1ms
-// reasoning-ratio dump, and vis<minOutput cannot skip fake-enc/burst.
-// Remaining plaintext deltas still deliver. Cipher-only HasThinking waits
-// until visible text has streamed for 2s or the stream ends.
+// Before terminal or hold expiry, only a real reasoning delta can deliver early.
 func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdict {
 	if minOutput <= 0 {
 		minOutput = defaultQualityMinOutput
 	}
-	if qualityIsBurstDump(sig, minOutput) || qualityIsCipherDrool(sig, minOutput) || qualityIsFakeEncryptedDump(sig, minOutput) || qualityIsFastReasoningRatioDump(sig) {
+	if !sig.Terminal {
+		if !sig.HoldExpired {
+			if sig.HasReasoningDelta {
+				return QualityDeliver
+			}
+			return QualityWait
+		}
+
+		if sig.ToolOutput {
+			return QualityDeliver
+		}
+		hasReasoningEvidence := sig.EncryptedBytes > 0 || sig.ReasoningTokens > 0
+		if !hasReasoningEvidence {
+			if sig.HasReasoningDelta || sig.VisibleTokens > 0 || sig.OutputTokens > 0 {
+				return QualityDeliver
+			}
+			return QualityWait
+		}
+		if sig.HasReasoningDelta {
+			return QualityDeliver
+		}
+		if sig.VisibleTokens >= minOutput {
+			return QualityWithhold
+		}
+		if qualityIsDump(sig, minOutput) {
+			return QualityWithhold
+		}
+		return QualityWait
+	}
+
+	if sig.ToolOutput {
+		return QualityDeliver
+	}
+	noReasoningEvidence := sig.EncryptedBytes == 0 && !sig.HasReasoningDelta &&
+		(sig.Protocol == qualityProtocolAnthropic || sig.UsageReported && sig.ReasoningTokens == 0)
+	if noReasoningEvidence {
+		if sig.VisibleTokens > 0 || sig.OutputTokens > 0 {
+			return QualityDeliver
+		}
+	}
+	hasReasoningEvidence := sig.EncryptedBytes > 0 || sig.ReasoningTokens > 0
+	if hasReasoningEvidence && !sig.HasReasoningDelta && sig.VisibleTokens >= minOutput {
+		return QualityWithhold
+	}
+	if qualityIsDump(sig, minOutput) {
 		return QualityWithhold
 	}
 	if sig.HasThinking {
@@ -457,9 +545,9 @@ func shouldHoldQualityStream(input Input, ownership *inferencedomain.ResponseOwn
 		return false
 	}
 	// TUI commonly declares tools and follow-ups carry previous_response_id.
-	// They still need quality classification, but replay safety is decided
-	// separately: detecting a degraded response must not imply that an
-	// account-bound or side-effecting request can run on another account.
+	// Replay safety stays separate from the first-turn quality gate: a quality
+	// decision never implies that an account-bound or side-effecting call can
+	// run on another account.
 	if qualityRequestDisablesReasoning(input.Body) {
 		return false
 	}
@@ -467,6 +555,88 @@ func shouldHoldQualityStream(input Input, ownership *inferencedomain.ResponseOwn
 		return true
 	}
 	return modeldomain.SupportsReasoningForProvider(route.Provider, route.UpstreamModel)
+}
+
+func shouldCheckQualityBody(input Input, ownership *inferencedomain.ResponseOwnership, route modeldomain.Route, operation audit.Operation, cfg QualityRetryRuntime) bool {
+	if !cfg.Enabled || input.Streaming || input.ForcedEgressNodeID != 0 || input.skipQualityHold {
+		return false
+	}
+	switch operation {
+	case audit.OperationChat, audit.OperationResponses, audit.OperationMessages, "":
+	default:
+		return false
+	}
+	if isResponsesCompactionRequest(input.Body) || qualityRequestDisablesReasoning(input.Body) {
+		return false
+	}
+	if operation == audit.OperationMessages && !qualityMessagesThinkingEnabled(input.Body) {
+		return false
+	}
+	if route.Provider != accountdomain.ProviderBuild && route.Provider != accountdomain.ProviderConsole {
+		return false
+	}
+	_ = ownership
+	return modeldomain.SupportsReasoningForProvider(route.Provider, input.PublicModel) || modeldomain.SupportsReasoningForProvider(route.Provider, route.UpstreamModel)
+}
+
+func qualityMessagesThinkingEnabled(body []byte) bool {
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	var thinking map[string]json.RawMessage
+	if json.Unmarshal(payload["thinking"], &thinking) == nil {
+		if jsonStringEquals(thinking["type"], "enabled") || jsonStringEquals(thinking["type"], "adaptive") {
+			return true
+		}
+		var budget int64
+		if json.Unmarshal(thinking["budget_tokens"], &budget) == nil && budget > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type qualityRetryDiag struct {
+	CrossAccountReplay bool
+	RoutingHasNext     bool
+	HasCandidate       bool
+	Pinned             bool
+}
+
+func (s *Service) recordQualityInspection(ctx context.Context, input Input, operation audit.Operation, credential accountdomain.Credential, verdict QualityVerdict, signals QualityStreamSignals, usage Usage, qualityAttempt int, hasNextAccount bool, diag qualityRetryDiag, holdDuration time.Duration, cfg QualityRetryRuntime, auditBase audit.Record, startedAt time.Time, trace *infraegress.Trace, provider accountdomain.Provider) QualityCommit {
+	commit := CommitQualityHold(verdict, qualityAttempt, cfg.MaxAttempts, hasNextAccount, cfg.OnExhausted)
+	if verdict == QualityDeliver && signals.HasReasoningDelta {
+		s.markQualityVerified(credential.ID, time.Now().UTC())
+	}
+	if verdict == QualityWithhold {
+		s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, cfg.AccountCooldown, cfg.AutoDisable)
+	}
+	deferFailOpenAudit := commit.Action == QualityActionRetry && cfg.OnExhausted == qualityRetryFailOpen
+	if commit.Audit && !deferFailOpenAudit {
+		s.recordQualityDegraded(ctx, auditBase, credential, usage, startedAt, trace, provider)
+	}
+	s.logger.Info(
+		"quality_hold_result",
+		"request_id", input.RequestID,
+		"account_id", credential.ID,
+		"operation", operation,
+		"streaming", input.Streaming,
+		"verdict", verdict,
+		"action", commit.Action,
+		"quality_attempt", qualityAttempt+1,
+		"has_next_account", hasNextAccount,
+		"cross_account_replay", diag.CrossAccountReplay,
+		"routing_has_next", diag.RoutingHasNext,
+		"has_candidate", diag.HasCandidate,
+		"pinned", diag.Pinned,
+		"hold_ms", holdDuration.Milliseconds(),
+		"has_thinking", signals.HasThinking || signals.HasReasoningDelta,
+		"tool_output", signals.ToolOutput,
+		"visible_tokens", signals.VisibleTokens,
+		"reasoning_tokens", signals.ReasoningTokens,
+	)
+	return commit
 }
 
 // canReplayQualityHoldAcrossAccounts separates response classification from
@@ -580,6 +750,7 @@ func jsonStringEquals(raw json.RawMessage, want string) bool {
 }
 
 func (s *Service) applyMissingThinkingPenalty(ctx context.Context, requestID string, credential accountdomain.Credential, cooldown time.Duration, autoDisable bool) {
+	s.clearQualityVerified(credential.ID)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
 	defer cancel()
 	action, err := s.selector.markMissingThinking(writeCtx, credential, cooldown, autoDisable)

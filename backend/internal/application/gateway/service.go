@@ -1720,6 +1720,7 @@ attemptLoop:
 					if verdict != QualityDeliver || !signals.HasReasoningDelta {
 						lease.Release()
 						_ = response.Body.Close()
+						s.cancelBillingReservation(eventID)
 						return nil, errQualityRecoveryWithheld
 					}
 					return handoffResponse(response, lease, credential, responseStartedAt), nil

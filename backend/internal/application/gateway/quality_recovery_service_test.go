@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 type qualityRecoveryTestAdapter struct {
@@ -47,8 +49,25 @@ type qualityRecoveryTestEnvironment struct {
 	accounts   *relational.AccountRepository
 	audits     *relational.AuditRepository
 	keys       *relational.ClientKeyRepository
+	billing    *qualityRecoveryBillingRepository
 	credential accountdomain.Credential
 	key        clientkey.Key
+}
+
+type qualityRecoveryBillingRepository struct {
+	repository.ClientKeyRepository
+	reserveCalls int
+	cancelCalls  int
+}
+
+func (r *qualityRecoveryBillingRepository) ReserveBillingUsage(ctx context.Context, id uint64, eventID string, amount int64, expiresAt time.Time) (bool, error) {
+	r.reserveCalls++
+	return r.ClientKeyRepository.ReserveBillingUsage(ctx, id, eventID, amount, expiresAt)
+}
+
+func (r *qualityRecoveryBillingRepository) CancelBillingReservation(ctx context.Context, eventID string) error {
+	r.cancelCalls++
+	return r.ClientKeyRepository.CancelBillingReservation(ctx, eventID)
 }
 
 func newQualityRecoveryTestEnvironment(t *testing.T, body io.ReadCloser, billingLimit int64) qualityRecoveryTestEnvironment {
@@ -105,14 +124,15 @@ func newQualityRecoveryTestEnvironment(t *testing.T, body io.ReadCloser, billing
 	sticky := memory.NewStickyStore()
 	accountService := accountapp.NewService(accounts, audits, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil)
 	selector := NewSelector(accounts, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
-	service := NewService(models, audits, accountService, clientkeyapp.NewService(keys, audits, nil, 60, 4, nil), registry, selector, responses, 1)
+	billing := &qualityRecoveryBillingRepository{ClientKeyRepository: keys}
+	service := NewService(models, audits, accountService, clientkeyapp.NewService(billing, audits, nil, 60, 4, nil), registry, selector, responses, 1)
 	service.UpdateQualityRetry(QualityRetryRuntime{
 		Enabled: true, MaxAttempts: 1, MinOutputTokens: 1, HoldTimeout: time.Second,
 		OnExhausted: qualityRetryFailClosed,
 		Recovery:    QualityRecoveryRuntime{ClientKeyID: key.ID, Model: "grok-4.7"},
 	})
 	return qualityRecoveryTestEnvironment{
-		service: service, accounts: accounts, audits: audits, keys: keys,
+		service: service, accounts: accounts, audits: audits, keys: keys, billing: billing,
 		credential: credential, key: key,
 	}
 }
@@ -137,5 +157,32 @@ func TestProbeQualityRecoveryDoesNotObserveAccountHealth(t *testing.T) {
 	if after.Enabled != before.Enabled || after.LastError != before.LastError || after.FailureCount != before.FailureCount ||
 		after.CooldownUntil == nil || before.CooldownUntil == nil || !after.CooldownUntil.Equal(*before.CooldownUntil) {
 		t.Fatalf("recovery probe changed account health: before=%#v after=%#v", before, after)
+	}
+}
+
+func TestWithheldQualityRecoveryProbeCancelsBillingReservation(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","delta":"This answer has enough visible output."}`,
+		`data: {"type":"response.completed","response":{"id":"resp-degraded","model":"grok-4.7","usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30,"output_tokens_details":{"reasoning_tokens":12}}}}`,
+		"",
+	}, "\n")
+	env := newQualityRecoveryTestEnvironment(t, io.NopCloser(strings.NewReader(stream)), 1_000_000_000)
+	_, err := env.service.CreateResponse(context.Background(), Input{
+		RequestID: "withheld-quality-recovery", ClientKey: env.key, PublicModel: "grok-4.7",
+		Body: []byte(`{"model":"grok-4.7","input":"A farmer has 17 sheep and all but 9 run away. How many sheep are left?","stream":true}`),
+		Streaming: true, ForcedAccountID: env.credential.ID, qualityRecoveryProbe: true,
+	})
+	if !errors.Is(err, errQualityRecoveryWithheld) {
+		t.Fatalf("CreateResponse() error = %v, want quality recovery withheld", err)
+	}
+	if env.billing.reserveCalls != 1 || env.billing.cancelCalls != 1 {
+		t.Fatalf("billing reservations: reserved %d times, cancelled %d times; want one each", env.billing.reserveCalls, env.billing.cancelCalls)
+	}
+	key, err := env.keys.Get(context.Background(), env.key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.ReservedUsageUSDTicks != 0 {
+		t.Fatalf("reserved usage = %d, want 0", key.ReservedUsageUSDTicks)
 	}
 }

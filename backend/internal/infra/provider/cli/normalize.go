@@ -97,8 +97,8 @@ func normalizeBuildRequestPayload(payload map[string]json.RawMessage, model, ope
 }
 
 func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage, model, operation string, metadata *provider.NormalizedRequestMetadata) (bool, error) {
-	requestedEffort := metadata != nil && auditdomain.NormalizeReasoningEffort(metadata.ReasoningEffort) != ""
-	requestedEffort = requestedEffort || hasRecognizedBuildReasoningEffort(payload)
+	messagesReasoningDisabled := operation == conversation.OperationMessages && metadata != nil && metadata.ReasoningDisabled
+	reasoningDisabled := operation == conversation.OperationMessages && (messagesReasoningDisabled || buildRequestDisablesReasoning(payload))
 	changed := false
 	// client_metadata is a Codex transport envelope and may contain local paths,
 	// repository remotes, and installation/session identifiers. It is consumed by
@@ -107,6 +107,11 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 		delete(payload, "client_metadata")
 		changed = true
 	}
+	if messagesReasoningDisabled && removeMessagesReasoningDefaults(payload) {
+		changed = true
+	}
+	requestedEffort := !reasoningDisabled && metadata != nil && auditdomain.NormalizeReasoningEffort(metadata.ReasoningEffort) != ""
+	requestedEffort = requestedEffort || !reasoningDisabled && hasRecognizedBuildReasoningEffort(payload)
 	if normalizeBuildReasoningEffortPayload(payload, model) {
 		changed = true
 	}
@@ -115,7 +120,7 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 	// Completions has no separate summary parameter, so make that Build-specific
 	// compatibility contract explicit without changing native Responses,
 	// Console, or Web semantics.
-	if operation == conversation.OperationChat || operation == conversation.OperationMessages && !buildRequestDisablesReasoning(payload) {
+	if operation == conversation.OperationChat || operation == conversation.OperationMessages && !reasoningDisabled {
 		var reasoning map[string]json.RawMessage
 		if raw := payload["reasoning"]; !isEmptyJSON(raw) {
 			if err := json.Unmarshal(raw, &reasoning); err != nil {
@@ -131,7 +136,7 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 			changed = true
 		}
 	}
-	defaultsChanged, err := applyBuildResponseDefaults(payload, operation != conversation.OperationMessages || !buildRequestDisablesReasoning(payload))
+	defaultsChanged, err := applyBuildResponseDefaults(payload, operation != conversation.OperationMessages || !reasoningDisabled)
 	if err != nil {
 		return false, err
 	}
@@ -157,6 +162,48 @@ func buildRequestDisablesReasoning(payload map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+func messagesRequestDisablesReasoning(body []byte) bool {
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	if buildRequestDisablesReasoning(payload) {
+		return true
+	}
+	var outputConfig map[string]json.RawMessage
+	if json.Unmarshal(payload["output_config"], &outputConfig) == nil {
+		return jsonRawStringEquals(outputConfig["effort"], modeldomain.ReasoningEffortNone)
+	}
+	return false
+}
+
+func removeMessagesReasoningDefaults(payload map[string]json.RawMessage) bool {
+	changed := false
+	if _, exists := payload["reasoning"]; exists {
+		delete(payload, "reasoning")
+		changed = true
+	}
+	var includes []string
+	if json.Unmarshal(payload["include"], &includes) != nil {
+		return changed
+	}
+	filtered := make([]string, 0, len(includes))
+	for _, include := range includes {
+		if include != "reasoning.encrypted_content" {
+			filtered = append(filtered, include)
+		}
+	}
+	if len(filtered) != len(includes) {
+		if len(filtered) == 0 {
+			delete(payload, "include")
+		} else {
+			payload["include"] = mustJSON(filtered)
+		}
+		changed = true
+	}
+	return changed
 }
 
 func jsonRawStringEquals(raw json.RawMessage, want string) bool {

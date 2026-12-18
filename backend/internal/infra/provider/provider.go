@@ -383,6 +383,7 @@ type ResponseResourceRequest struct {
 // in audit records. It must never contain request content or credentials.
 type NormalizedRequestMetadata struct {
 	ReasoningEffort string
+	ReasoningDisabled bool
 }
 
 // Response represents an upstream response that has not yet been written downstream.

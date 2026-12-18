@@ -248,6 +248,9 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	var conversationOptions conversation.ResponseOptions
 	cacheRoute := buildPromptCacheRoute{}
 	compactionRequested := false
+	if request.Operation == conversation.OperationMessages && request.NormalizedMetadata != nil {
+		request.NormalizedMetadata.ReasoningDisabled = messagesRequestDisablesReasoning(request.Body)
+	}
 	// Resolve the physical inference plane before normalization so Chat and
 	// Anthropic conversion can use the same scope for capture and restoration.
 	// The scope contains the trusted session seed, model, and plane only; it is

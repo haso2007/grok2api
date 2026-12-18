@@ -1483,6 +1483,9 @@ func (s *Selector) markFailure(ctx context.Context, credential account.Credentia
 		case account.LastErrorMissingThinking, account.LastErrorMissingThinkingDisabled:
 			lastError = credential.LastError
 			healthMarker = credential.LastError
+			if credential.CooldownUntil != nil && credential.CooldownUntil.After(until) {
+				until = *credential.CooldownUntil
+			}
 		}
 	}
 	healthErr := s.accounts.UpdateHealth(ctx, credential.ID, credential.Provider, effectiveFailureCount, &until, lastError, false)

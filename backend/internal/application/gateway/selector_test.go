@@ -1708,16 +1708,35 @@ func (r *selectorHealthFakeRepository) UpdateHealth(_ context.Context, _ uint64,
 }
 
 func TestMarkFailurePreservesQualityMarkerOnSoftFailure(t *testing.T) {
+	futureCooldown := time.Now().UTC().Add(12 * time.Hour)
+	expiredCooldown := time.Now().UTC().Add(-time.Hour)
 	tests := []struct {
-		name          string
-		lastError     string
-		status        int
-		wantLastError string
-		wantMarker    bool
+		name                 string
+		lastError            string
+		status               int
+		cooldownUntil        *time.Time
+		wantLastError        string
+		wantMarker           bool
+		wantExistingCooldown bool
 	}{
 		{
 			name:          "missing thinking soft failure",
 			lastError:     account.LastErrorMissingThinking,
+			wantLastError: account.LastErrorMissingThinking,
+			wantMarker:    true,
+		},
+		{
+			name:                 "missing thinking preserves future quality cooldown",
+			lastError:            account.LastErrorMissingThinking,
+			cooldownUntil:        &futureCooldown,
+			wantLastError:        account.LastErrorMissingThinking,
+			wantMarker:           true,
+			wantExistingCooldown: true,
+		},
+		{
+			name:          "missing thinking expired cooldown gets soft cooldown",
+			lastError:     account.LastErrorMissingThinking,
+			cooldownUntil: &expiredCooldown,
 			wantLastError: account.LastErrorMissingThinking,
 			wantMarker:    true,
 		},
@@ -1741,7 +1760,7 @@ func TestMarkFailurePreservesQualityMarkerOnSoftFailure(t *testing.T) {
 			accounts := &selectorHealthFakeRepository{}
 			selector := NewSelector(accounts, memory.NewConcurrencyLimiter(), memory.NewStickyStore(), nil, time.Hour, time.Second, time.Minute)
 			credential := account.Credential{
-				ID: 27, Provider: account.ProviderBuild, FailureCount: 2, LastError: test.lastError,
+				ID: 27, Provider: account.ProviderBuild, FailureCount: 2, LastError: test.lastError, CooldownUntil: test.cooldownUntil,
 			}
 			before := time.Now().UTC()
 
@@ -1753,11 +1772,18 @@ func TestMarkFailurePreservesQualityMarkerOnSoftFailure(t *testing.T) {
 			if accounts.cooldownUntil == nil || !accounts.cooldownUntil.After(time.Now().UTC()) {
 				t.Fatal("failure did not set a future cooldown")
 			}
-			if test.status == 0 && accounts.cooldownUntil.Sub(before) < 4*time.Second {
+			if test.wantExistingCooldown && !accounts.cooldownUntil.Equal(*test.cooldownUntil) {
+				t.Fatalf("preserved cooldown = %s, want %s", accounts.cooldownUntil, test.cooldownUntil)
+			}
+			if test.status == 0 && !test.wantExistingCooldown && accounts.cooldownUntil.Sub(before) < 4*time.Second {
 				t.Fatalf("soft failure cooldown = %s, want about 5s", accounts.cooldownUntil.Sub(before))
 			}
 			if test.wantMarker {
 				override := selector.routingHealthSnapshot(account.ProviderBuild, time.Now().UTC())
+				healthOverride, ok := override[credential.ID]
+				if !ok || healthOverride.cooldownUntil == nil || !healthOverride.cooldownUntil.Equal(*accounts.cooldownUntil) {
+					t.Fatalf("in-memory cooldown = %v, want persisted cooldown %v", healthOverride.cooldownUntil, accounts.cooldownUntil)
+				}
 				updated := applyHealthSnapshot(account.Credential{
 					ID: credential.ID, Provider: credential.Provider, LastError: "stale marker",
 				}, override)

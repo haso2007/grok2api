@@ -88,18 +88,27 @@ type qualityRecoveryTestEnvironment struct {
 
 type qualityRecoveryBillingRepository struct {
 	repository.ClientKeyRepository
+	reservations interface {
+		ReserveBillingUsage(context.Context, uint64, string, int64, time.Time) (bool, error)
+		CancelBillingReservation(context.Context, string) error
+		CleanupExpiredBillingReservations(context.Context, time.Time, int, ...[]string) (int, error)
+	}
 	reserveCalls int
 	cancelCalls  int
 }
 
 func (r *qualityRecoveryBillingRepository) ReserveBillingUsage(ctx context.Context, id uint64, eventID string, amount int64, expiresAt time.Time) (bool, error) {
 	r.reserveCalls++
-	return r.ClientKeyRepository.ReserveBillingUsage(ctx, id, eventID, amount, expiresAt)
+	return r.reservations.ReserveBillingUsage(ctx, id, eventID, amount, expiresAt)
 }
 
 func (r *qualityRecoveryBillingRepository) CancelBillingReservation(ctx context.Context, eventID string) error {
 	r.cancelCalls++
-	return r.ClientKeyRepository.CancelBillingReservation(ctx, eventID)
+	return r.reservations.CancelBillingReservation(ctx, eventID)
+}
+
+func (r *qualityRecoveryBillingRepository) CleanupExpiredBillingReservations(ctx context.Context, now time.Time, limit int, protectedEventIDs ...[]string) (int, error) {
+	return r.reservations.CleanupExpiredBillingReservations(ctx, now, limit, protectedEventIDs...)
 }
 
 func newQualityRecoveryTestEnvironment(t *testing.T, body io.ReadCloser, billingLimit int64) qualityRecoveryTestEnvironment {
@@ -156,8 +165,8 @@ func newQualityRecoveryTestEnvironment(t *testing.T, body io.ReadCloser, billing
 	sticky := memory.NewStickyStore()
 	accountService := accountapp.NewService(accounts, audits, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil)
 	selector := NewSelector(accounts, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
-	billing := &qualityRecoveryBillingRepository{ClientKeyRepository: keys}
-	service := NewService(models, audits, accountService, clientkeyapp.NewService(billing, audits, nil, 60, 4, nil), registry, selector, responses, 1)
+	billing := &qualityRecoveryBillingRepository{ClientKeyRepository: keys, reservations: keys}
+	service := NewService(models, audits, accountService, clientkeyapp.NewService(billing, nil, nil, 60, 4, nil), registry, selector, responses, 1)
 	service.UpdateQualityRetry(QualityRetryRuntime{
 		Enabled: true, MaxAttempts: 1, MinOutputTokens: 1, HoldTimeout: time.Second,
 		OnExhausted: qualityRetryFailClosed,
@@ -201,7 +210,7 @@ func TestWithheldQualityRecoveryProbeCancelsBillingReservation(t *testing.T) {
 	env := newQualityRecoveryTestEnvironment(t, io.NopCloser(strings.NewReader(stream)), 1_000_000_000)
 	_, err := env.service.CreateResponse(context.Background(), Input{
 		RequestID: "withheld-quality-recovery", ClientKey: env.key, PublicModel: "grok-4.7",
-		Body: []byte(`{"model":"grok-4.7","input":"A farmer has 17 sheep and all but 9 run away. How many sheep are left?","stream":true}`),
+		Body:      []byte(`{"model":"grok-4.7","input":"A farmer has 17 sheep and all but 9 run away. How many sheep are left?","stream":true}`),
 		Streaming: true, ForcedAccountID: env.credential.ID, qualityRecoveryProbe: true,
 	})
 	if !errors.Is(err, errQualityRecoveryWithheld) {
@@ -278,8 +287,8 @@ func TestHeldStreamAuditFirstTokenUsesPeekOutputTime(t *testing.T) {
 	}
 	result, err := env.service.CreateResponse(context.Background(), Input{
 		RequestID: "held-first-token-timing", ClientKey: env.key, PublicModel: "grok-4.7",
-		Body: []byte(`{"model":"grok-4.7","input":"Give a short answer.","stream":true}`),
-		Streaming: true, ForcedAccountID: healthy.ID,
+		Body:      []byte(`{"model":"grok-4.7","input":"Give a short answer.","stream":true}`),
+		Streaming: true,
 	})
 	if err != nil {
 		t.Fatal(err)

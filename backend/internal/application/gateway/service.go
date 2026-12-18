@@ -1062,6 +1062,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	normalizedMetadata := &provider.NormalizedRequestMetadata{}
 	responseStartedAt := startedAt
 	transientRetry := 0
+	observeAccountHealth := !input.qualityRecoveryProbe
 	forwardResponse := func(lease *accountLease, credential accountdomain.Credential, billing *accountdomain.Billing) (*provider.Response, error) {
 		started := time.Now()
 		responseStartedAt = started
@@ -1087,9 +1088,11 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 				// HTTP 状态码保留线上真实值；流在 2xx 响应头之后失败时由 errorCode
 				// 决定最终结果，避免把协议状态与业务结果混为一谈。
 				successful := auditRequestSucceeded(response.StatusCode, errorCode)
-				lease.completeSelectorObservation(successful)
+				if observeAccountHealth {
+					lease.completeSelectorObservation(successful)
+				}
 				budget := newFinalizationBudget(string(operation), string(route.Provider))
-				if isUpstreamStreamFailure(errorCode) {
+				if observeAccountHealth && isUpstreamStreamFailure(errorCode) {
 					status, retryAfter := streamFailureHealthPenalty(errorCode, usage, s.qualityRetryConfig().IdleAccountCooldown)
 					if err := budget.run("account_health", finalizationHealthBudget, func(stageCtx context.Context) error {
 						return s.selector.MarkFailureAfterSuccess(stageCtx, credential, status, retryAfter)
@@ -1144,10 +1147,12 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 				}
 				record.CreatedAt = now
 				applyAuditEgress(&record, egressTrace, route.Provider)
-				if err := budget.run("quality_disable", finalizationHealthBudget, func(stageCtx context.Context) error {
-					return s.applyOutputSpeedPenalty(stageCtx, record, credential, holdCfg, input.ForcedEgressNodeID != 0)
-				}); err != nil {
-					s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
+				if observeAccountHealth {
+					if err := budget.run("quality_disable", finalizationHealthBudget, func(stageCtx context.Context) error {
+						return s.applyOutputSpeedPenalty(stageCtx, record, credential, holdCfg, input.ForcedEgressNodeID != 0)
+					}); err != nil {
+						s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
+					}
 				}
 				if supportsStoredResponses && operation == audit.OperationResponses && responseID != "" && successful {
 					err := budget.run("response_ownership", finalizationOwnershipBudget, func(stageCtx context.Context) error {
@@ -1330,6 +1335,10 @@ attemptLoop:
 				lastFailure = &UpstreamFailure{HTTPStatus: 499, Code: "request_canceled", PublicMessage: "请求已取消", AccountID: credential.ID, AccountName: credential.Name, Cause: firstError(ctx.Err(), err)}
 				break
 			}
+			if input.qualityRecoveryProbe {
+				lastFailure = newTransportUpstreamFailure(err, credential.ID, credential.Name)
+				break attemptLoop
+			}
 			if isSSOCredentialRejected(err, credential) {
 				s.markSSOCredentialRejected(ctx, credential, fmt.Sprintf("%s SSO credential rejected", credential.Provider))
 				lastFailure = newHTTPUpstreamFailure(http.StatusUnauthorized, nil, credential.ID, credential.Name)
@@ -1367,6 +1376,13 @@ attemptLoop:
 			continue
 		}
 	handleResponse:
+		if input.qualityRecoveryProbe && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+			_ = response.Body.Close()
+			lease.Release()
+			lastErr = fmt.Errorf("质量恢复探测上游返回 %d", response.StatusCode)
+			lastFailure = newHTTPUpstreamFailure(response.StatusCode, nil, credential.ID, credential.Name)
+			break attemptLoop
+		}
 		if response.ModelCatalogChanged {
 			s.queueAccountModelSync(credential.ID)
 		}
@@ -1613,7 +1629,9 @@ attemptLoop:
 			continue
 		}
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
-			s.selector.markSuccess(ctx, credential, lease.QuotaProbe)
+			if observeAccountHealth {
+				s.selector.markSuccess(ctx, credential, lease.QuotaProbe)
+			}
 			if qualityBodyEnabled {
 				inspectionStarted := time.Now()
 				body, inspection, checked, peekErr := peekQualityBody(response.Body, operation, holdCfg.MinOutputTokens)
@@ -1680,10 +1698,12 @@ attemptLoop:
 							logPrefix = "quality_peek_empty"
 						}
 						writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
-						if markErr := s.selector.MarkFailureAfterSuccess(writeCtx, credential, http.StatusGatewayTimeout, holdCfg.IdleAccountCooldown); markErr != nil {
-							s.logger.Warn(logPrefix+"_cooldown_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", markErr)
-						} else {
-							s.logger.Warn(logPrefix+"_retry", "request_id", input.RequestID, "account_id", credential.ID, "cooldown", holdCfg.IdleAccountCooldown)
+						if observeAccountHealth {
+							if markErr := s.selector.MarkFailureAfterSuccess(writeCtx, credential, http.StatusGatewayTimeout, holdCfg.IdleAccountCooldown); markErr != nil {
+								s.logger.Warn(logPrefix+"_cooldown_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", markErr)
+							} else {
+								s.logger.Warn(logPrefix+"_retry", "request_id", input.RequestID, "account_id", credential.ID, "cooldown", holdCfg.IdleAccountCooldown)
+							}
 						}
 						writeCancel()
 					}
@@ -1755,7 +1775,7 @@ attemptLoop:
 					break attemptLoop
 				}
 			}
-			if diagnostic := response.RecoveredPrimaryFailure; diagnostic != nil {
+			if diagnostic := response.RecoveredPrimaryFailure; diagnostic != nil && observeAccountHealth {
 				recoveredFailure := newHTTPUpstreamFailure(diagnostic.StatusCode, diagnostic.Body, credential.ID, credential.Name)
 				if recoveredFailure.AccountBlocked || (credential.Provider == accountdomain.ProviderBuild && s.shouldInvalidateBuildForbidden(recoveredFailure)) {
 					reason := fmt.Sprintf("%s primary endpoint denied account access", credential.Provider)

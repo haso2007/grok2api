@@ -242,6 +242,55 @@ func TestQualityRecoveryPassAndIntervalPolicy(t *testing.T) {
 	}
 }
 
+func TestQualityRecoverySelectDuePrefersUnprobedThenOldest(t *testing.T) {
+	now := time.Now().UTC()
+	interval := 30 * time.Minute
+	makeStates := func() map[uint64]qualityRecoveryState {
+		return map[uint64]qualityRecoveryState{
+			1: {passes: 1, lastProbe: now.Add(-40 * time.Minute)},
+			2: {lastProbe: now.Add(-31 * time.Minute)},
+			3: {lastProbe: now.Add(-5 * time.Minute)},
+		}
+	}
+	ids := []uint64{1, 2, 3, 4, 5}
+
+	states := makeStates()
+	got := qualityRecoverySelectDue(ids, states, now, interval, 2)
+	want := []uint64{4, 5}
+	if len(got) != len(want) {
+		t.Fatalf("selected IDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("selected IDs = %v, want %v", got, want)
+		}
+	}
+	if !states[4].lastProbe.Equal(now) || !states[5].lastProbe.Equal(now) {
+		t.Fatalf("selected states were not marked at now: %#v %#v", states[4], states[5])
+	}
+	if !states[1].lastProbe.Equal(now.Add(-40*time.Minute)) || !states[2].lastProbe.Equal(now.Add(-31*time.Minute)) {
+		t.Fatalf("unselected states changed: %#v %#v", states[1], states[2])
+	}
+	if states[1].passes != 1 {
+		t.Fatalf("passes for ID 1 = %d, want 1", states[1].passes)
+	}
+
+	states = makeStates()
+	got = qualityRecoverySelectDue(ids, states, now, interval, 10)
+	want = []uint64{4, 5, 1, 2}
+	if len(got) != len(want) {
+		t.Fatalf("selected IDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("selected IDs = %v, want %v", got, want)
+		}
+	}
+	if states[1].passes != 1 {
+		t.Fatalf("passes for ID 1 = %d, want 1", states[1].passes)
+	}
+}
+
 func TestQualityRecoveryZeroClientKeyDoesNotRun(t *testing.T) {
 	service := &Service{logger: slog.Default(), qualityRecoveryState: make(map[uint64]qualityRecoveryState)}
 	service.UpdateQualityRetry(QualityRetryRuntime{Recovery: QualityRecoveryRuntime{Enabled: true}})

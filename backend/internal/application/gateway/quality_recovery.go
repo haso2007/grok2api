@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,40 @@ type qualityRecoveryState struct {
 
 func qualityRecoveryProbeDue(state qualityRecoveryState, now time.Time, interval time.Duration) bool {
 	return state.lastProbe.IsZero() || now.Sub(state.lastProbe) >= interval
+}
+
+// qualityRecoverySelectDue prefers never-probed IDs, then the oldest lastProbe,
+// with ties by ID ascending. It marks selected IDs with lastProbe=now.
+func qualityRecoverySelectDue(ids []uint64, states map[uint64]qualityRecoveryState, now time.Time, interval time.Duration, limit int) []uint64 {
+	if limit <= 0 {
+		return nil
+	}
+	dueIDs := make([]uint64, 0, len(ids))
+	for _, id := range ids {
+		if qualityRecoveryProbeDue(states[id], now, interval) {
+			dueIDs = append(dueIDs, id)
+		}
+	}
+	sort.Slice(dueIDs, func(i, j int) bool {
+		left := states[dueIDs[i]].lastProbe
+		right := states[dueIDs[j]].lastProbe
+		if left.IsZero() != right.IsZero() {
+			return left.IsZero()
+		}
+		if !left.Equal(right) {
+			return left.Before(right)
+		}
+		return dueIDs[i] < dueIDs[j]
+	})
+	if len(dueIDs) > limit {
+		dueIDs = dueIDs[:limit]
+	}
+	for _, id := range dueIDs {
+		state := states[id]
+		state.lastProbe = now
+		states[id] = state
+	}
+	return dueIDs
 }
 
 func qualityRecoveryNextPasses(passes int, passed bool, probeErr error) int {
@@ -146,8 +181,8 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 	}
 	now := time.Now().UTC()
 	afterID := uint64(0)
-	probeIDs := make([]uint64, 0, cfg.Batch)
-	for len(probeIDs) < cfg.Batch {
+	candidateIDs := make([]uint64, 0)
+	for {
 		candidates, err := s.selector.ListQualityRecoveryCandidates(ctx, now, afterID, 256)
 		if err != nil {
 			s.logger.Warn("quality_recovery_candidates_failed", "error", err)
@@ -158,23 +193,15 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 		}
 		for _, candidate := range candidates {
 			afterID = candidate.ID
-			s.qualityRecoveryMu.Lock()
-			state := s.qualityRecoveryState[candidate.ID]
-			due := qualityRecoveryProbeDue(state, now, cfg.Interval)
-			if due {
-				state.lastProbe = now
-				s.qualityRecoveryState[candidate.ID] = state
-				probeIDs = append(probeIDs, candidate.ID)
-			}
-			s.qualityRecoveryMu.Unlock()
-			if len(probeIDs) >= cfg.Batch {
-				break
-			}
+			candidateIDs = append(candidateIDs, candidate.ID)
 		}
 		if len(candidates) < 256 {
 			break
 		}
 	}
+	s.qualityRecoveryMu.Lock()
+	probeIDs := qualityRecoverySelectDue(candidateIDs, s.qualityRecoveryState, now, cfg.Interval, cfg.Batch)
+	s.qualityRecoveryMu.Unlock()
 	var workers sync.WaitGroup
 	semaphore := make(chan struct{}, 2)
 	for _, accountID := range probeIDs {

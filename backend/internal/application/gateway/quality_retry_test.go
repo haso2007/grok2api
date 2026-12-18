@@ -74,6 +74,47 @@ func TestClassifyQualityHold(t *testing.T) {
 	}
 }
 
+func TestRecordQualityInspectionLogsRetryDiagnostics(t *testing.T) {
+	var output strings.Builder
+	service := &Service{logger: slog.New(slog.NewTextHandler(&output, nil))}
+
+	service.recordQualityInspection(
+		context.Background(),
+		Input{RequestID: "request-123"},
+		audit.Operation("responses.create"),
+		accountdomain.Credential{ID: 42},
+		QualityDeliver,
+		QualityStreamSignals{},
+		Usage{},
+		0,
+		true,
+		qualityRetryDiag{
+			CrossAccountReplay: false,
+			RoutingHasNext:     true,
+			HasCandidate:       false,
+			Pinned:             true,
+		},
+		0,
+		QualityRetryRuntime{MaxAttempts: 1},
+		audit.Record{},
+		time.Now(),
+		nil,
+		"",
+	)
+
+	for _, field := range []string{
+		"has_next_account=true",
+		"cross_account_replay=false",
+		"routing_has_next=true",
+		"has_candidate=false",
+		"pinned=true",
+	} {
+		if !strings.Contains(output.String(), field) {
+			t.Errorf("quality_hold_result log missing %q: %s", field, output.String())
+		}
+	}
+}
+
 func TestClassifyQualityHoldBeforeTerminalWaitsForRealReasoning(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

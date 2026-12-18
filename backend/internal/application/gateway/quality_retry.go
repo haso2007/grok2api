@@ -579,7 +579,14 @@ func qualityMessagesThinkingEnabled(body []byte) bool {
 	return false
 }
 
-func (s *Service) recordQualityInspection(ctx context.Context, input Input, operation audit.Operation, credential accountdomain.Credential, verdict QualityVerdict, signals QualityStreamSignals, usage Usage, qualityAttempt int, hasNextAccount bool, holdDuration time.Duration, cfg QualityRetryRuntime, auditBase audit.Record, startedAt time.Time, trace *infraegress.Trace, provider accountdomain.Provider) QualityCommit {
+type qualityRetryDiag struct {
+	CrossAccountReplay bool
+	RoutingHasNext     bool
+	HasCandidate       bool
+	Pinned             bool
+}
+
+func (s *Service) recordQualityInspection(ctx context.Context, input Input, operation audit.Operation, credential accountdomain.Credential, verdict QualityVerdict, signals QualityStreamSignals, usage Usage, qualityAttempt int, hasNextAccount bool, diag qualityRetryDiag, holdDuration time.Duration, cfg QualityRetryRuntime, auditBase audit.Record, startedAt time.Time, trace *infraegress.Trace, provider accountdomain.Provider) QualityCommit {
 	commit := CommitQualityHold(verdict, qualityAttempt, cfg.MaxAttempts, hasNextAccount, cfg.OnExhausted)
 	if verdict == QualityWithhold {
 		s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, cfg.AccountCooldown, cfg.AutoDisable)
@@ -597,6 +604,11 @@ func (s *Service) recordQualityInspection(ctx context.Context, input Input, oper
 		"verdict", verdict,
 		"action", commit.Action,
 		"quality_attempt", qualityAttempt+1,
+		"has_next_account", hasNextAccount,
+		"cross_account_replay", diag.CrossAccountReplay,
+		"routing_has_next", diag.RoutingHasNext,
+		"has_candidate", diag.HasCandidate,
+		"pinned", diag.Pinned,
 		"hold_ms", holdDuration.Milliseconds(),
 		"has_thinking", signals.HasThinking || signals.HasReasoningDelta,
 		"tool_output", signals.ToolOutput,

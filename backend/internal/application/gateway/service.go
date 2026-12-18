@@ -1642,11 +1642,17 @@ attemptLoop:
 					s.logger.Warn("quality_body_read_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", peekErr)
 				}
 				if checked {
+					retryDiag := qualityRetryDiag{
+						CrossAccountReplay: qualityCrossAccountReplay,
+						RoutingHasNext:     attemptPolicy.hasNext(attempt),
+						HasCandidate:       selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted),
+						Pinned:             ownership != nil || input.ForcedAccountID != 0,
+					}
 					hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
 					if hasNextAccount {
 						hasNextAccount = selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted)
 					}
-					commit := s.recordQualityInspection(ctx, input, operation, credential, inspection.verdict, inspection.signals, inspection.usage, qualityAccountAttempts-1, hasNextAccount, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
+					commit := s.recordQualityInspection(ctx, input, operation, credential, inspection.verdict, inspection.signals, inspection.usage, qualityAccountAttempts-1, hasNextAccount, retryDiag, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
 					if commit.Audit && !(commit.Action == QualityActionRetry && holdCfg.OnExhausted == qualityRetryFailOpen) {
 						failureAttempts.captureQualityDegraded(credential, responseStartedAt)
 					}
@@ -1730,11 +1736,17 @@ attemptLoop:
 					}
 					return handoffResponse(response, lease, credential, responseStartedAt), nil
 				}
+				retryDiag := qualityRetryDiag{
+					CrossAccountReplay: qualityCrossAccountReplay,
+					RoutingHasNext:     attemptPolicy.hasNext(attempt),
+					HasCandidate:       selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted),
+					Pinned:             ownership != nil || input.ForcedAccountID != 0,
+				}
 				hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
 				if hasNextAccount {
 					hasNextAccount = selection != nil && selection.hasAvailableCandidate(excluded, !quotaProbeAttempted)
 				}
-				commit := s.recordQualityInspection(ctx, input, operation, credential, verdict, signals, peekUsage, qualityAccountAttempts-1, hasNextAccount, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
+				commit := s.recordQualityInspection(ctx, input, operation, credential, verdict, signals, peekUsage, qualityAccountAttempts-1, hasNextAccount, retryDiag, time.Since(inspectionStarted), holdCfg, auditBase, startedAt, egressTrace, route.Provider)
 				deferFailOpenAudit := commit.Action == QualityActionRetry && holdCfg.OnExhausted == qualityRetryFailOpen
 				if commit.Audit && !deferFailOpenAudit {
 					failureAttempts.captureQualityDegraded(credential, responseStartedAt)

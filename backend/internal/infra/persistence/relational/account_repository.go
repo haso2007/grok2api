@@ -1053,8 +1053,8 @@ func (r *AccountRepository) GetQualityRecoveryCredentialMaterial(ctx context.Con
 		Select("credential.*").
 		Joins("JOIN provider_accounts AS account ON account.id = credential.account_id").
 		Where("credential.account_id = ? AND account.provider = ? AND account.auth_status = ?", accountID, account.ProviderBuild, account.AuthStatusActive).
-		Where("((account.last_error = ? AND account.cooldown_until > ?) OR (account.last_error = ? AND account.enabled = ?))",
-			account.LastErrorMissingThinking, now.UTC(), account.LastErrorMissingThinkingDisabled, false).
+		Where("((account.last_error = ? AND account.cooldown_until > ? AND account.enabled = ?) OR (account.last_error = ? AND account.enabled = ?))",
+			account.LastErrorMissingThinking, now.UTC(), true, account.LastErrorMissingThinkingDisabled, false).
 		Take(&row).Error; err != nil {
 		return account.CredentialMaterial{}, mapError(err)
 	}
@@ -1857,8 +1857,8 @@ func (r *AccountRepository) ListQualityRecoveryCandidates(ctx context.Context, n
 	var rows []accountModel
 	err := r.db.db.WithContext(ctx).Preload("Credential").Preload("WebProfile").
 		Where("provider = ? AND auth_status = ?", account.ProviderBuild, account.AuthStatusActive).
-		Where("((last_error = ? AND cooldown_until > ?) OR (last_error = ? AND enabled = ?))",
-			account.LastErrorMissingThinking, now.UTC(), account.LastErrorMissingThinkingDisabled, false).
+		Where("((last_error = ? AND cooldown_until > ? AND enabled = ?) OR (last_error = ? AND enabled = ?))",
+			account.LastErrorMissingThinking, now.UTC(), true, account.LastErrorMissingThinkingDisabled, false).
 		Where("id > ?", afterID).Order("id ASC").Limit(limit).Find(&rows).Error
 	if err != nil {
 		return nil, mapError(err)

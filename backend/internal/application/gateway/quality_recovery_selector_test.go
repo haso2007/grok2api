@@ -54,6 +54,12 @@ func TestQualityRecoveryCandidatesPinnedEligibilityAndRestore(t *testing.T) {
 			Enabled: false, AuthStatus: account.AuthStatusReauthRequired, LastError: account.LastErrorMissingThinkingDisabled,
 			MaxConcurrent: 1,
 		},
+		{
+			Provider: account.ProviderBuild, Name: "admin-disabled-quality-cooldown", SourceKey: "admin-disabled-quality-cooldown",
+			EncryptedAccessToken: "access-admin-disabled", EncryptedRefreshToken: "refresh-admin-disabled",
+			Enabled: false, AuthStatus: account.AuthStatusActive, LastError: account.LastErrorMissingThinking,
+			CooldownUntil: &cooldown, MaxConcurrent: 1,
+		},
 	}
 	created := make([]account.Credential, 0, len(values))
 	for _, value := range values {
@@ -184,6 +190,34 @@ func TestQualityRecoveryCandidatesPinnedEligibilityAndRestore(t *testing.T) {
 	}
 	if !value.Enabled || value.CooldownUntil != nil || value.LastError != "" {
 		t.Fatalf("restored account = %#v", value)
+	}
+	restored, err = selector.RestoreQualityRecoveryAccount(ctx, created[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored {
+		t.Fatal("enabled cooldown quality account was not restored")
+	}
+	value, err = accounts.Get(ctx, created[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !value.Enabled || value.CooldownUntil != nil || value.LastError != "" {
+		t.Fatalf("enabled cooldown account was changed unexpectedly: %#v", value)
+	}
+	restored, err = selector.RestoreQualityRecoveryAccount(ctx, created[4].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored {
+		t.Fatal("admin-disabled cooldown account was restored")
+	}
+	value, err = accounts.Get(ctx, created[4].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Enabled || value.LastError != account.LastErrorMissingThinking || value.CooldownUntil == nil {
+		t.Fatalf("admin-disabled cooldown account changed: %#v", value)
 	}
 }
 

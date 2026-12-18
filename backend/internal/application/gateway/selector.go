@@ -870,7 +870,14 @@ func (s *Selector) RestoreQualityRecoveryAccount(ctx context.Context, accountID 
 		(value.LastError != account.LastErrorMissingThinking && value.LastError != account.LastErrorMissingThinkingDisabled) {
 		return false, nil
 	}
-	value.Enabled = true
+	if value.LastError == account.LastErrorMissingThinkingDisabled {
+		if value.Enabled {
+			return false, nil
+		}
+		value.Enabled = true
+	} else if !value.Enabled {
+		return false, nil
+	}
 	value.CooldownUntil = nil
 	value.LastError = ""
 	if _, err := s.accounts.Update(ctx, value); err != nil {
@@ -1001,7 +1008,7 @@ func qualityRecoveryMarkerEligible(value account.Credential, now time.Time) bool
 	}
 	switch value.LastError {
 	case account.LastErrorMissingThinking:
-		return value.CooldownUntil != nil && now.Before(*value.CooldownUntil)
+		return value.Enabled && value.CooldownUntil != nil && now.Before(*value.CooldownUntil)
 	case account.LastErrorMissingThinkingDisabled:
 		return !value.Enabled
 	default:

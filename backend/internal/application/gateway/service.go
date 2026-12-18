@@ -1679,6 +1679,9 @@ attemptLoop:
 			if qualityHoldEnabled {
 				inspectionStarted := time.Now()
 				replay, verdict, peekUsage, _, signals, peekErr := peekQualityStreamDetailed(ctx, response.Body, qualityProtocolForOperation(operation), holdCfg)
+				if firstToken != nil && !signals.FirstOutputAt.IsZero() {
+					firstToken.markAt(signals.FirstOutputAt)
+				}
 				if peekErr != nil {
 					if replay != nil {
 						_ = replay.Close()

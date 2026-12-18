@@ -101,6 +101,7 @@ type QualityStreamSignals struct {
 	EncryptedFloor   int64
 	UsageReported    bool
 	FirstVisible     bool
+	FirstOutputAt    time.Time
 	VisibleFlushMS   int64
 	Terminal         bool
 	HoldExpired      bool

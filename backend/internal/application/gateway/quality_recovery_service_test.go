@@ -30,6 +30,24 @@ type qualityRecoveryTestReadError struct {
 	err    error
 }
 
+type qualityRecoveryTimedStream struct {
+	chunks []string
+	delays []time.Duration
+	index  int
+}
+
+func (r *qualityRecoveryTimedStream) Read(buffer []byte) (int, error) {
+	if r.index >= len(r.chunks) {
+		return 0, io.EOF
+	}
+	time.Sleep(r.delays[r.index])
+	n := copy(buffer, r.chunks[r.index])
+	r.index++
+	return n, nil
+}
+
+func (*qualityRecoveryTimedStream) Close() error { return nil }
+
 func (r *qualityRecoveryTestReadError) Read(buffer []byte) (int, error) {
 	if r.reader.Len() > 0 {
 		return r.reader.Read(buffer)
@@ -239,5 +257,49 @@ func TestProbeQualityRecoveryRejectsStreamReadError(t *testing.T) {
 	passed, err := env.service.ProbeQualityRecovery(context.Background(), env.credential.ID)
 	if err == nil || passed || !strings.Contains(err.Error(), "stream read failed") {
 		t.Fatalf("ProbeQualityRecovery() = %t, %v; want propagated stream read error", passed, err)
+	}
+}
+
+func TestHeldStreamAuditFirstTokenUsesPeekOutputTime(t *testing.T) {
+	stream := &qualityRecoveryTimedStream{
+		chunks: []string{
+			`data: {"type":"response.output_text.delta","delta":"Visible answer starts here."}` + "\n\n",
+			`data: {"type":"response.completed","response":{"id":"resp-held-timing","model":"grok-4.7","usage":{"input_tokens":10,"output_tokens":7,"total_tokens":17,"output_tokens_details":{"reasoning_tokens":0}}}}` + "\n\n",
+		},
+		delays: []time.Duration{120 * time.Millisecond, 400 * time.Millisecond},
+	}
+	env := newQualityRecoveryTestEnvironment(t, stream, 0)
+	healthy := env.credential
+	healthy.LastError = ""
+	healthy.CooldownUntil = nil
+	healthy, err := env.accounts.Update(context.Background(), healthy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.service.CreateResponse(context.Background(), Input{
+		RequestID: "held-first-token-timing", ClientKey: env.key, PublicModel: "grok-4.7",
+		Body: []byte(`{"model":"grok-4.7","input":"Give a short answer.","stream":true}`),
+		Streaming: true, ForcedAccountID: healthy.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.MarkFirstToken != nil {
+		result.MarkFirstToken()
+	}
+	if _, err := io.Copy(io.Discard, result.Body); err != nil {
+		t.Fatal(err)
+	}
+	result.Finalize(Usage{Reported: true, InputTokens: 10, OutputTokens: 7, TotalTokens: 17}, "resp-held-timing", "")
+	_ = result.Body.Close()
+	records, total, err := env.audits.List(context.Background(), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || records[0].FirstTokenMS == nil {
+		t.Fatalf("held stream audit = %#v, total=%d; want first token time", records, total)
+	}
+	if *records[0].FirstTokenMS > 300 || records[0].DurationMS-*records[0].FirstTokenMS < 250 {
+		t.Fatalf("held stream timing first=%dms duration=%dms; want first output near 120ms and well before completion", *records[0].FirstTokenMS, records[0].DurationMS)
 	}
 }

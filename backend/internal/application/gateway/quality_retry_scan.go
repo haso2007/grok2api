@@ -40,6 +40,7 @@ type qualityScanState struct {
 	encryptedBytesPerReasoningToken int
 	usage                           Usage
 	responseID                      string
+	firstOutputAt                   time.Time
 	terminal                        bool
 	completed                       bool
 	holdExpired                     bool
@@ -174,6 +175,7 @@ func (s *qualityScanState) signals() QualityStreamSignals {
 		EncryptedFloor:    floor,
 		UsageReported:     s.usage.Reported,
 		FirstVisible:      firstVisible,
+		FirstOutputAt:     s.firstOutputAt,
 		VisibleFlushMS:    flushMS,
 		Terminal:          s.terminal,
 		HoldExpired:       s.holdExpired,
@@ -207,6 +209,7 @@ func ObserveQualityChunk(state *qualityScanState, chunk []byte) {
 		}
 		if bytes.Equal(line, []byte(qualityReasoningDeltaSSEComment)) {
 			state.hasThinking = true
+			noteReasoningOutput(state)
 			continue
 		}
 		if bytes.HasPrefix(line, []byte(qualityReasoningEvidenceSSEComment)) {
@@ -217,6 +220,9 @@ func ObserveQualityChunk(state *qualityScanState, chunk []byte) {
 			value := strings.TrimSpace(strings.TrimPrefix(string(line), qualityReasoningEvidenceSSEComment))
 			if count, err := strconv.Atoi(value); err == nil && count > state.encryptedBytes {
 				state.encryptedBytes = count
+			}
+			if value != "" {
+				noteReasoningOutput(state)
 			}
 			continue
 		}
@@ -287,6 +293,7 @@ func observeQualityChat(state *qualityScanState, payload []byte) {
 		delta := choice.Delta
 		if strings.TrimSpace(delta.Reasoning) != "" || strings.TrimSpace(delta.ReasoningContent) != "" || strings.TrimSpace(delta.ThinkingContent) != "" {
 			state.hasThinking = true
+			noteReasoningOutput(state)
 		}
 		if delta.Content != "" {
 			noteVisibleContent(state, delta.Content)
@@ -313,8 +320,17 @@ type qualityResponsesOutputItem struct {
 }
 
 func noteEncryptedBytes(state *qualityScanState, blob string) {
+	if strings.TrimSpace(blob) != "" {
+		noteReasoningOutput(state)
+	}
 	if n := len(strings.TrimSpace(blob)); n > state.encryptedBytes {
 		state.encryptedBytes = n
+	}
+}
+
+func noteReasoningOutput(state *qualityScanState) {
+	if state.firstOutputAt.IsZero() {
+		state.firstOutputAt = time.Now()
 	}
 }
 
@@ -324,6 +340,7 @@ func noteResponsesReasoningItem(state *qualityScanState, item qualityResponsesOu
 	}
 	if strings.TrimSpace(item.ID) != "" {
 		state.reasoningStarted = true
+		noteReasoningOutput(state)
 	}
 	noteEncryptedBytes(state, item.EncryptedContent)
 }
@@ -359,7 +376,10 @@ func observeQualityResponses(state *qualityScanState, payload []byte) {
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
 		if strings.TrimSpace(event.Delta) != "" {
 			state.hasThinking = true
+			noteReasoningOutput(state)
 		}
+	case "response.reasoning_encrypted_content.delta":
+		noteEncryptedBytes(state, event.Delta)
 	case "response.output_item.added", "response.output_item.done":
 		noteResponsesReasoningItem(state, event.Item)
 		state.aggregateRunes = max(state.aggregateRunes, observeQualityResponsesOutputItem(state, event.Item))
@@ -462,6 +482,7 @@ func observeQualityAnthropic(state *qualityScanState, payload []byte) {
 		switch event.ContentBlock.Type {
 		case "thinking":
 			state.reasoningStarted = true
+			noteReasoningOutput(state)
 		case "redacted_thinking":
 			state.reasoningStarted = true
 			noteEncryptedBytes(state, event.ContentBlock.Data)
@@ -480,6 +501,7 @@ func observeQualityAnthropic(state *qualityScanState, payload []byte) {
 	case "content_block_delta":
 		if event.Delta.Type == "thinking_delta" && strings.TrimSpace(event.Delta.Thinking) != "" {
 			state.hasThinking = true
+			noteReasoningOutput(state)
 		}
 		if event.Delta.Type == "signature_delta" && strings.TrimSpace(event.Delta.Signature) != "" {
 			// Anthropic Messages represents Responses encrypted_content as a
@@ -510,6 +532,9 @@ func noteVisibleContent(state *qualityScanState, text string) {
 	}
 	if state.firstVisibleAt.IsZero() {
 		state.firstVisibleAt = time.Now()
+	}
+	if state.firstOutputAt.IsZero() {
+		state.firstOutputAt = state.firstVisibleAt
 	}
 	state.visibleRunes += utf8.RuneCountInString(text)
 }

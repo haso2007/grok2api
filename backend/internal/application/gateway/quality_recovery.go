@@ -76,13 +76,19 @@ func (s *Service) ProbeQualityRecovery(ctx context.Context, accountID uint64) (b
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
 		return false, fmt.Errorf("质量恢复探测上游返回 %d", result.StatusCode)
 	}
-	usage, responseID, completed, _ := readQualityRecoveryStream(result.Body)
+	usage, responseID, completed, streamErr := readQualityRecoveryStream(result.Body)
 	if result.Finalize != nil {
 		if completed {
 			result.Finalize(usage, responseID, "")
 		} else {
 			result.Finalize(Usage{}, "", "")
 		}
+	}
+	if streamErr != nil {
+		return false, fmt.Errorf("读取质量恢复探测响应流: %w", streamErr)
+	}
+	if !completed {
+		return false, errors.New("质量恢复探测响应流未以 response.completed 结束")
 	}
 	return true, nil
 }

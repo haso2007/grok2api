@@ -25,6 +25,20 @@ type qualityRecoveryTestAdapter struct {
 	body   io.ReadCloser
 }
 
+type qualityRecoveryTestReadError struct {
+	reader *strings.Reader
+	err    error
+}
+
+func (r *qualityRecoveryTestReadError) Read(buffer []byte) (int, error) {
+	if r.reader.Len() > 0 {
+		return r.reader.Read(buffer)
+	}
+	return 0, r.err
+}
+
+func (*qualityRecoveryTestReadError) Close() error { return nil }
+
 func (a *qualityRecoveryTestAdapter) Provider() accountdomain.Provider {
 	return accountdomain.ProviderBuild
 }
@@ -205,5 +219,25 @@ func TestProbeQualityRecoveryFinalizesTerminalUsage(t *testing.T) {
 	if total != 1 || records[0].InputTokens != 17 || records[0].OutputTokens != 9 ||
 		records[0].ReasoningTokens != 4 || records[0].TotalTokens != 26 {
 		t.Fatalf("recovery audit usage = %#v, total=%d; want terminal usage", records, total)
+	}
+}
+
+func TestProbeQualityRecoveryRequiresCompletedTerminal(t *testing.T) {
+	stream := `data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"
+	env := newQualityRecoveryTestEnvironment(t, io.NopCloser(strings.NewReader(stream)), 0)
+	passed, err := env.service.ProbeQualityRecovery(context.Background(), env.credential.ID)
+	if err == nil || passed {
+		t.Fatalf("ProbeQualityRecovery() = %t, %v; want terminal-event error", passed, err)
+	}
+}
+
+func TestProbeQualityRecoveryRejectsStreamReadError(t *testing.T) {
+	stream := `data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"
+	env := newQualityRecoveryTestEnvironment(t, &qualityRecoveryTestReadError{
+		reader: strings.NewReader(stream), err: errors.New("stream read failed"),
+	}, 0)
+	passed, err := env.service.ProbeQualityRecovery(context.Background(), env.credential.ID)
+	if err == nil || passed || !strings.Contains(err.Error(), "stream read failed") {
+		t.Fatalf("ProbeQualityRecovery() = %t, %v; want propagated stream read error", passed, err)
 	}
 }

@@ -23,6 +23,7 @@ const (
 	qualityRetryFailClosed                 = "fail_closed"
 	defaultQualityMaxAttempts              = 6
 	defaultQualityHoldTimeout              = 30 * time.Second
+	qualityMaxHoldDuration                 = 120 * time.Second
 	defaultQualityMinOutput                = int64(8)
 	defaultMinEncryptedBytes               = 256
 	defaultEncryptedBytesPerReasoningToken = 4
@@ -344,7 +345,7 @@ func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdi
 		if qualityIsDump(sig, minOutput) {
 			return QualityWithhold
 		}
-		return QualityDeliver
+		return QualityWait
 	}
 
 	if sig.ToolOutput {
@@ -356,6 +357,10 @@ func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdi
 		if sig.VisibleTokens > 0 || sig.OutputTokens > 0 {
 			return QualityDeliver
 		}
+	}
+	hasReasoningEvidence := sig.EncryptedBytes > 0 || sig.ReasoningTokens > 0
+	if hasReasoningEvidence && !sig.HasReasoningDelta && sig.VisibleTokens >= minOutput {
+		return QualityWithhold
 	}
 	if qualityIsDump(sig, minOutput) {
 		return QualityWithhold

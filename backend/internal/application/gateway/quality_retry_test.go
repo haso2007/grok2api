@@ -37,6 +37,8 @@ func TestClassifyQualityHold(t *testing.T) {
 		want QualityVerdict
 	}{
 		{name: "thinking delivers", sig: QualityStreamSignals{HasThinking: true, HasReasoningDelta: true, VisibleTokens: 10}, want: QualityDeliver},
+		{name: "terminal cipher-only reasoning evidence withholds", sig: QualityStreamSignals{HasThinking: true, VisibleTokens: 64, ReasoningTokens: 1429, EncryptedBytes: 6688, Terminal: true}, want: QualityWithhold},
+		{name: "terminal reasoning delta delivers", sig: QualityStreamSignals{HasThinking: true, HasReasoningDelta: true, VisibleTokens: 64, ReasoningTokens: 89, EncryptedBytes: 342, Terminal: true}, want: QualityDeliver},
 		{name: "usage reasoning tokens alone withhold", sig: QualityStreamSignals{ReasoningTokens: 40, VisibleTokens: 80, Terminal: true}, want: QualityWithhold},
 		{name: "visible 32 no think withhold", sig: QualityStreamSignals{VisibleTokens: 32, Terminal: true}, want: QualityWithhold},
 		{name: "tool output delivers at completion", sig: QualityStreamSignals{ToolOutput: true, Terminal: true}, want: QualityDeliver},
@@ -181,9 +183,9 @@ func TestClassifyQualityHoldAtExpiry(t *testing.T) {
 			want: QualityWithhold,
 		},
 		{
-			name: "evidence without visible output delivers",
+			name: "evidence without enough visible output waits",
 			sig:  QualityStreamSignals{HoldExpired: true, EncryptedBytes: 300},
-			want: QualityDeliver,
+			want: QualityWait,
 		},
 		{
 			name: "evidence with a real reasoning delta delivers",
@@ -425,9 +427,9 @@ func TestClassifyQualityHoldBurst(t *testing.T) {
 			want: QualityDeliver,
 		},
 		{
-			name: "cipher-only no visible delivers at expiry",
+			name: "cipher-only no visible waits at expiry",
 			sig:  QualityStreamSignals{HasThinking: true, VisibleTokens: 0, EncryptedBytes: 800, HoldExpired: true},
-			want: QualityDeliver,
+			want: QualityWait,
 		},
 		{
 			name: "18190 smoke 107ms 1798-token dump withholds",
@@ -475,8 +477,8 @@ func TestClassifyQualityHoldBurstUsesConfiguredFloor(t *testing.T) {
 		EncryptedBytes: 300, EncryptedFloor: 4096, UsageReported: true,
 		FirstVisible: true, VisibleFlushMS: 100, Terminal: true,
 	}
-	if got := ClassifyQualityHold(configuredMiss, 8); got != QualityDeliver {
-		t.Fatalf("cipher below configured floor must not dump-bill: %s", got)
+	if got := ClassifyQualityHold(configuredMiss, 8); got != QualityWithhold {
+		t.Fatalf("terminal reasoning evidence without a delta must withhold: %s", got)
 	}
 }
 
@@ -1281,6 +1283,55 @@ func TestPeekQualityStreamHoldTimeoutInterruptsBlockedReadAndPreservesRemainder(
 	}
 }
 
+func TestPeekQualityStreamKeepsWaitingForLateEvidenceBackedText(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	type result struct {
+		replay  io.ReadCloser
+		verdict QualityVerdict
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		replay, verdict, _, _, err := peekQualityStream(context.Background(), reader, qualityProtocolResponses, QualityRetryRuntime{
+			MinOutputTokens: 8,
+			HoldTimeout:     25 * time.Millisecond,
+		})
+		done <- result{replay: replay, verdict: verdict, err: err}
+	}()
+
+	if _, err := io.WriteString(writer, sse(`data: {"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","encrypted_content":"cipher"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.replay != nil {
+			_ = result.replay.Close()
+		}
+		t.Fatalf("peek returned at hold expiry before late text: verdict=%s err=%v", result.verdict, result.err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	lateText := strings.Repeat("abcd", 32)
+	if _, err := io.WriteString(writer, sse(
+		`data: {"type":"response.output_text.delta","delta":"`+lateText+`"}`,
+		`data: {"type":"response.completed","response":{"id":"resp_1","usage":{"output_tokens":32,"output_tokens_details":{"reasoning_tokens":0}}}}`,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.replay != nil {
+			_ = result.replay.Close()
+		}
+		if result.err != nil || result.verdict != QualityWithhold {
+			t.Fatalf("late reasoningless text verdict=%s err=%v, want withhold", result.verdict, result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("peek did not classify late output")
+	}
+}
+
 func TestPeekQualityStreamHoldTimeoutDeliversStartedReasoningAndPreservesLateEvidence(t *testing.T) {
 	t.Parallel()
 	reader, writer := io.Pipe()
@@ -1615,7 +1666,7 @@ func TestQualityFixturesClassifyToolStreamsAndNonStreamingProtocols(t *testing.T
 	} {
 		t.Run("nonstream healthy "+test.name, func(t *testing.T) {
 			got := inspectQualityBody([]byte(readQualityFixture(t, test.file, test.request)), test.operation, 8)
-			if got.verdict != QualityDeliver || !got.signals.HasThinking {
+			if got.verdict != QualityDeliver || !got.signals.HasThinking || !got.signals.HasReasoningDelta {
 				t.Fatalf("healthy fixture inspection = %#v", got)
 			}
 		})
@@ -1655,6 +1706,10 @@ func TestQualityRealCaptureFixtures(t *testing.T) {
 		{"tl3-1123-responses.json", QualityWithhold},
 		{"tl3-1123-chat.json", QualityWithhold},
 		{"tl3-1238-responses.json", QualityWithhold},
+		{"tl10b-751.json", QualityWithhold},
+		{"tl10b-460.json", QualityWithhold},
+		{"tl10b-1371.json", QualityWithhold},
+		{"tl10b-1889.json", QualityDeliver},
 	}
 	for _, test := range tests {
 		t.Run(test.file, func(t *testing.T) {
@@ -1695,6 +1750,66 @@ func TestQualityRealCaptureFixtures(t *testing.T) {
 			defer replay.Close()
 			if verdict != test.want {
 				t.Fatalf("capture verdict = %s, want %s", verdict, test.want)
+			}
+		})
+	}
+}
+
+func TestQualityLateCaptureFixturesRetainTimingAndLackReasoningDeltas(t *testing.T) {
+	for _, file := range []string{"tl10b-460.json", "tl10b-1371.json"} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "quality", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fixture struct {
+				Chunks [][]json.RawMessage `json:"chunks"`
+			}
+			if err := json.Unmarshal(raw, &fixture); err != nil {
+				t.Fatal(err)
+			}
+			firstVisibleAt := int64(-1)
+			hasReasoningDelta := false
+			for _, chunk := range fixture.Chunks {
+				if len(chunk) < 2 {
+					continue
+				}
+				var at int64
+				if err := json.Unmarshal(chunk[0], &at); err != nil {
+					t.Fatal(err)
+				}
+				var data string
+				if err := json.Unmarshal(chunk[1], &data); err != nil {
+					t.Fatal(err)
+				}
+				for _, line := range strings.Split(data, "\n") {
+					if !strings.HasPrefix(line, "data:") {
+						continue
+					}
+					var event struct {
+						Type  string `json:"type"`
+						Delta string `json:"delta"`
+					}
+					if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &event); err != nil {
+						continue
+					}
+					switch event.Type {
+					case "response.output_text.delta":
+						if event.Delta != "" && firstVisibleAt < 0 {
+							firstVisibleAt = at
+						}
+					case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+						if strings.TrimSpace(event.Delta) != "" {
+							hasReasoningDelta = true
+						}
+					}
+				}
+			}
+			if firstVisibleAt < 30_000 {
+				t.Fatalf("first visible output at %dms, want after 30s", firstVisibleAt)
+			}
+			if hasReasoningDelta {
+				t.Fatal("capture unexpectedly contains a reasoning delta")
 			}
 		})
 	}

@@ -558,6 +558,8 @@ func peekQualityStreamDetailed(ctx context.Context, body io.ReadCloser, protocol
 	var held bytes.Buffer
 	holdTimer := time.NewTimer(cfg.HoldTimeout)
 	defer holdTimer.Stop()
+	maxHoldTimer := time.NewTimer(qualityMaxHoldDuration)
+	defer maxHoldTimer.Stop()
 	for {
 		sig := state.signals()
 		if verdict := ClassifyQualityHold(sig, cfg.MinOutputTokens); verdict != QualityWait {
@@ -574,12 +576,17 @@ func peekQualityStreamDetailed(ctx context.Context, body io.ReadCloser, protocol
 		case <-ctx.Done():
 			_ = pump.Close()
 			return io.NopCloser(bytes.NewReader(held.Bytes())), QualityWait, state.usage, state.responseID, state.signals(), qualityPeekAbortError(ctx, ctx.Err())
+		case <-maxHoldTimer.C:
+			state.holdExpired = true
+			sig := state.signals()
+			return newPrefixReplay(&held, pump), QualityDeliver, state.usage, state.responseID, sig, nil
 		case <-holdTimer.C:
 			state.holdExpired = true
-			sig.HoldExpired = true
+			sig := state.signals()
 			if verdict := ClassifyQualityHold(sig, cfg.MinOutputTokens); verdict != QualityWait {
 				return newPrefixReplay(&held, pump), verdict, state.usage, state.responseID, sig, nil
 			}
+			continue
 		case result, ok := <-pump.results:
 			if !ok {
 				return finishQualityPeekDetailed(&held, pump, &state, cfg)

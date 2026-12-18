@@ -1344,14 +1344,18 @@ attemptLoop:
 			case qualitySwitchProbeWithheld:
 				qualityAccountAttempts++
 				s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, holdCfg.AccountCooldown, holdCfg.AutoDisable)
-				lease.Release()
-				lastErr = errQualityDegraded
-				lastFailure = &UpstreamFailure{
-					HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
-					PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
-					Cause: errQualityDegraded,
+				if holdCfg.OnExhausted == qualityRetryFailOpen && qualityAccountAttempts >= holdCfg.MaxAttempts {
+					s.logger.Warn("quality_switch_probe_fail_open", "request_id", input.RequestID, "account_id", credential.ID)
+				} else {
+					lease.Release()
+					lastErr = errQualityDegraded
+					lastFailure = &UpstreamFailure{
+						HTTPStatus: http.StatusServiceUnavailable, Code: ErrorQualityDegraded,
+						PublicMessage: "上游响应缺少推理", AccountID: credential.ID, AccountName: credential.Name,
+						Cause: errQualityDegraded,
+					}
+					continue attemptLoop
 				}
-				continue attemptLoop
 			case qualitySwitchProbeError:
 			}
 		}

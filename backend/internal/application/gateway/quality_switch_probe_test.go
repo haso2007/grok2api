@@ -447,6 +447,50 @@ func TestCreateResponseAllSwitchProbesWithheldReturnsQualityDegraded(t *testing.
 	}
 }
 
+func TestCreateResponseSwitchProbeFailOpenForwardsLastWithheldAccount(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	cfg := env.service.qualityRetryConfig()
+	cfg.OnExhausted = qualityRetryFailOpen
+	env.service.UpdateQualityRetry(cfg)
+	var logs strings.Builder
+	env.service.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			return qualitySwitchProbeResponse(`data: {"type":"response.output_text.delta","delta":"degraded"}` + "\n\n"), nil
+		}
+		if request.Credential.ID != accountB.ID {
+			t.Fatalf("fail-open real request went to account %d, want last withheld account %d", request.Credential.ID, accountB.ID)
+		}
+		return qualitySwitchResponse(http.StatusOK, "delivered despite withheld switch probe"), nil
+	}
+	result, err := env.service.CreateResponse(context.Background(), qualitySwitchMultiTurnInput(env, "switch-fail-open"))
+	if err != nil {
+		t.Fatalf("CreateResponse() error = %v", err)
+	}
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = result.Body.Close()
+	if string(body) != "delivered despite withheld switch probe" {
+		t.Fatalf("client body = %q; want fail-open account B content", body)
+	}
+	if len(env.adapter.requests) != 3 ||
+		env.adapter.requests[0].Credential.ID != accountA.ID ||
+		env.adapter.requests[1].Credential.ID != accountB.ID ||
+		env.adapter.requests[2].Credential.ID != accountB.ID ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[0]) ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[1]) ||
+		isQualitySwitchProbeRequest(env.adapter.requests[2]) {
+		t.Fatalf("adapter requests = %#v; want probe A, probe B, then real request B", env.adapter.requests)
+	}
+	if !strings.Contains(logs.String(), "quality_switch_probe_fail_open") {
+		t.Fatalf("fail-open was not logged: %s", logs.String())
+	}
+}
+
 func configureQualitySwitchProbe(env qualityRecoveryTestEnvironment, maxAttempts int, enabled bool) {
 	env.service.UpdateMaxAttempts(6)
 	cfg := env.service.qualityRetryConfig()

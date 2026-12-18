@@ -374,9 +374,19 @@ qualityGuard:
     autoDisable: true
     accountCooldown: 12h
     idleAccountCooldown: 15m
+    # 可选自动恢复探测；仅在配置专用 Client Key 后启用。
+    recovery:
+      enabled: false
+      interval: 30m
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
 ```
 
-`requestRetry` 在网关请求路径上生效，与 sidecar 探测/隔离相互独立。上面的示例显式开启；内置默认值和 `config.example.yaml` 均将 `enabled`、`autoDisable` 设为关闭。任一开关开启后都会启用请求内质量检测与重试。可见输出达到 `minOutputTokens` 且全程无流式 reasoning 时**不发给用户**，排除该账号再试；`autoDisable: true` 会在首次确认缺 thinking 或吞吐降智（soft/hard/burst）时直接禁用账号。管理页面的“自动停用降智账号”控制 `autoDisable`，关闭后恢复 YAML 中 `requestRetry.enabled` 的原有策略。全部仍无推理则按 `onExhausted` 返回 `503 quality_degraded` 或放出最后一枪。上下文压缩同时豁免缺 thinking 和输出速度的账号惩罚。不处理图/视频、stored response 钉账号和 ForcedEgress 探针。Grok TUI 带 tools 的回合仍会 hold，避免 0-thinking 降智流跳过闸门。
+`requestRetry` 在网关请求路径上生效，与 sidecar 探测/隔离相互独立。上面的示例显式开启；内置默认值和 `config.example.yaml` 均将 `enabled`、`autoDisable` 设为关闭。任一开关开启后都会启用请求内质量检测与重试。思考模型响应在没有真实 reasoning、但已有足够可见输出或工具调用时**不发给用户**；可安全重放的请求会换号重试。非流式 Responses 和 Chat 也进行检查；超过 8 MiB 的响应体直接放行、不做检查。非流式 Messages 仅在客户端明确请求 thinking 时检查。流式 Messages 未请求 thinking 时，网关会向 Build 请求 concise reasoning summary，并用内部 SSE 注释识别真实推理，不增加可见 thinking block；响应交付前会剥离注释。`autoDisable: true` 会在首次确认缺 thinking 或吞吐降智（soft/hard/burst）时直接禁用账号。管理页面的“自动停用降智账号”控制 `autoDisable`，关闭后恢复 YAML 中 `requestRetry.enabled` 的原有策略。全部仍无推理则按 `onExhausted` 返回 `503 quality_degraded` 或放出最后一枪。上下文压缩同时豁免缺 thinking 和输出速度的账号惩罚。不处理图/视频、stored response 钉账号和 ForcedEgress 探针。Grok TUI 带 tools 的回合仍会 hold，避免 0-thinking 降智流跳过闸门。
+
+可选的 `requestRetry.recovery` 仅复测因两种缺 thinking 标记而被冷却或停用的 Build 账号。设置 `enabled: true` 并提供专用 `clientKeyId`；未配置 Key 时恢复 worker 会停止并记录 warning。单账号复测间隔不短于 `interval`；连续 `passes` 次 Responses 探测确认真实推理后才恢复账号。其他账号错误不计作失败探测。
 
 ```bash
 docker compose --profile quality-guard up -d --build

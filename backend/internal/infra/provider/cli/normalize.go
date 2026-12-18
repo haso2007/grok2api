@@ -115,7 +115,7 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 	// Completions has no separate summary parameter, so make that Build-specific
 	// compatibility contract explicit without changing native Responses,
 	// Console, or Web semantics.
-	if operation == conversation.OperationChat {
+	if operation == conversation.OperationChat || operation == conversation.OperationMessages && !buildRequestDisablesReasoning(payload) {
 		var reasoning map[string]json.RawMessage
 		if raw := payload["reasoning"]; !isEmptyJSON(raw) {
 			if err := json.Unmarshal(raw, &reasoning); err != nil {
@@ -137,6 +137,31 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 	}
 	updateBuildReasoningMetadata(payload, model, requestedEffort, metadata)
 	return changed || defaultsChanged, nil
+}
+
+func buildRequestDisablesReasoning(payload map[string]json.RawMessage) bool {
+	for _, raw := range []json.RawMessage{payload["reasoning"], payload["thinking"]} {
+		if jsonRawStringEquals(raw, "disabled") {
+			return true
+		}
+		var options map[string]json.RawMessage
+		if json.Unmarshal(raw, &options) != nil {
+			continue
+		}
+		if jsonRawStringEquals(options["effort"], modeldomain.ReasoningEffortNone) || jsonRawStringEquals(options["type"], "disabled") {
+			return true
+		}
+		var budget int64
+		if json.Unmarshal(options["budget_tokens"], &budget) == nil && budget == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonRawStringEquals(raw json.RawMessage, want string) bool {
+	var value string
+	return json.Unmarshal(raw, &value) == nil && strings.EqualFold(strings.TrimSpace(value), want)
 }
 
 func hasRecognizedBuildReasoningEffort(payload map[string]json.RawMessage) bool {

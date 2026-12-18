@@ -124,6 +124,10 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 		{name: "Chat model default", operation: conversation.OperationChat, body: `{"input":"hello"}`, wantSummary: "concise", wantObject: true},
 		{name: "Chat explicit effort", operation: conversation.OperationChat, body: `{"input":"hello","reasoning":{"effort":"high"}}`, wantSummary: "concise", wantEffort: "high", wantObject: true},
 		{name: "Chat explicit summary", operation: conversation.OperationChat, body: `{"input":"hello","reasoning":{"effort":"high","summary":"detailed"}}`, wantSummary: "detailed", wantEffort: "high", wantObject: true},
+		{name: "Messages model default", operation: conversation.OperationMessages, body: `{"input":"hello"}`, wantSummary: "concise", wantObject: true},
+		{name: "Messages disabled thinking", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"disabled"}}`},
+		{name: "Messages zero thinking budget", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"enabled","budget_tokens":0}}`},
+		{name: "Messages explicit none", operation: conversation.OperationMessages, body: `{"input":"hello","reasoning":{"effort":"none"}}`, wantEffort: "none", wantObject: true},
 		{name: "native Responses remains caller controlled", operation: conversation.OperationResponses, body: `{"input":"hello"}`},
 	}
 	for _, test := range tests {
@@ -143,7 +147,11 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 			if !ok {
 				return
 			}
-			if reasoning["summary"] != test.wantSummary {
+			if test.wantSummary == "" {
+				if _, exists := reasoning["summary"]; exists {
+					t.Fatalf("summary = %#v, want no injected summary", reasoning["summary"])
+				}
+			} else if reasoning["summary"] != test.wantSummary {
 				t.Fatalf("summary = %#v, want %q", reasoning["summary"], test.wantSummary)
 			}
 			if effort, _ := reasoning["effort"].(string); effort != test.wantEffort {

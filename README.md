@@ -407,9 +407,19 @@ qualityGuard:
     autoDisable: true
     accountCooldown: 12h
     idleAccountCooldown: 15m
+    # Optional recovery probes; leave disabled unless a dedicated client key is configured.
+    recovery:
+      enabled: false
+      interval: 30m
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
 ```
 
-`requestRetry` runs on the gateway request path and is independent of the sidecar. The example above explicitly enables it; built-in defaults and `config.example.yaml` leave both `enabled` and `autoDisable` off. Either switch enables request-path quality checks and retries. A thinking-model stream with enough visible output and no streamed reasoning is **not delivered**; another account is tried. `autoDisable: true` disables an account on the first confirmed missing-thinking or degraded output-speed hit (soft-TPS, hard-TPS, or buffered-burst). The Account Maintenance switch controls `autoDisable`; turning it off restores the YAML `requestRetry.enabled` policy. If every attempt still has no reasoning, `onExhausted` either returns `503 quality_degraded` or delivers the last body. Context compaction is exempt from both missing-thinking and output-speed account penalties. Image, video, stored-response, and ForcedEgress probe requests are unchanged. Grok TUI tool turns stay held so 0-thinking dumps cannot skip the gate.
+`requestRetry` runs on the gateway request path and is independent of the sidecar. The example above explicitly enables it; built-in defaults and `config.example.yaml` leave both `enabled` and `autoDisable` off. Either switch enables request-path quality checks and retries. A thinking-model response with enough visible output, a tool call, and no real reasoning is **not delivered**; replay-safe requests try another account. This also applies to non-streaming Responses and Chat requests; bodies over 8 MiB pass through without inspection. Non-streaming Messages requests are checked only when the client explicitly requested thinking. For streaming Messages requests without thinking, the gateway asks Build for a concise reasoning summary, uses an internal SSE comment to recognize actual reasoning without adding a visible thinking block, and removes that comment before delivery. `autoDisable: true` disables an account on the first confirmed missing-thinking or degraded output-speed hit (soft-TPS, hard-TPS, or buffered-burst). The Account Maintenance switch controls `autoDisable`; turning it off restores the YAML `requestRetry.enabled` policy. If every attempt still has no reasoning, `onExhausted` either returns `503 quality_degraded` or delivers the last body. Context compaction is exempt from both missing-thinking and output-speed account penalties. Image, video, stored-response, and ForcedEgress probe requests are unchanged. Grok TUI tool turns stay held so 0-thinking dumps cannot skip the gate.
+
+Optional `requestRetry.recovery` probes only Build accounts disabled/cooling for the two missing-thinking markers. Set `enabled: true` and a dedicated `clientKeyId`; with a missing key, recovery stops and logs a warning. Each eligible account is probed no more often than `interval`; `passes` consecutive Responses probes with real reasoning restore it. Other account errors are not counted as a failed pass.
 
 ```bash
 docker compose --profile quality-guard up -d --build

@@ -1082,6 +1082,30 @@ func TestConvertResponsesStreamMessagesEmitsSummaryBeforeItemDone(t *testing.T) 
 	)
 }
 
+func TestConvertResponsesStreamMessagesMarksReasoningWithoutThinkingBlock(t *testing.T) {
+	stream := strings.Join([]string{
+		`event: response.reasoning_summary_text.delta`,
+		`data: {"type":"response.reasoning_summary_text.delta","delta":"actual reasoning"}`, "",
+		`event: response.reasoning_text.delta`,
+		`data: {"type":"response.reasoning_text.delta","delta":"more reasoning"}`, "",
+		`event: response.completed`,
+		`data: {"type":"response.completed","response":{"status":"completed"}}`, "", "",
+	}, "\n")
+	converted, err := io.ReadAll(ConvertResponseStreamWithOptions(
+		io.NopCloser(strings.NewReader(stream)), OperationMessages, ResponseOptions{},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(converted)
+	if strings.Count(text, ": grok2api-reasoning-delta\n\n") != 1 {
+		t.Fatalf("reasoning marker count = %d, want 1: %s", strings.Count(text, ": grok2api-reasoning-delta\n\n"), text)
+	}
+	if strings.Contains(text, `"type":"thinking"`) {
+		t.Fatalf("thinking block emitted without client thinking option: %s", text)
+	}
+}
+
 func TestConvertResponsesStreamMessagesRawFirstDropsSummary(t *testing.T) {
 	stream := strings.Join([]string{
 		`event: response.output_item.added`,

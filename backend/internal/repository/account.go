@@ -116,6 +116,7 @@ type AccountRepository interface {
 	HasActive(ctx context.Context, provider account.Provider) (bool, error)
 	ListRoutingCandidates(ctx context.Context, provider account.Provider, modelRouteID uint64, upstreamModel, quotaMode string) ([]account.RoutingCandidate, error)
 	GetCredentialMaterial(ctx context.Context, accountID uint64, provider account.Provider) (account.CredentialMaterial, error)
+	GetQualityRecoveryCredentialMaterial(ctx context.Context, accountID uint64, now time.Time) (account.CredentialMaterial, error)
 	Get(ctx context.Context, id uint64) (account.Credential, error)
 	LinkWebToBuild(ctx context.Context, webAccountID, buildAccountID uint64) error
 	GetBillings(ctx context.Context, accountIDs []uint64) (map[uint64]account.Billing, error)
@@ -139,6 +140,8 @@ type AccountRepository interface {
 	CountCleanupWithLinked(ctx context.Context, provider account.Provider, statuses []string, now time.Time, targets []account.Provider) (CleanupPreview, error)
 	// ListReauthAccountIDsByLastError 列出指定 Provider 下 last_error 精确匹配的 reauthRequired 账号。
 	ListReauthAccountIDsByLastError(ctx context.Context, provider account.Provider, lastError string) ([]uint64, error)
+	ListQualityRecoveryCandidates(ctx context.Context, now time.Time, afterID uint64, limit int) ([]account.Credential, error)
+	GetQualityRecoveryRoutingCandidate(ctx context.Context, accountID, modelRouteID uint64, upstreamModel, quotaMode string, now time.Time) (account.RoutingCandidate, error)
 	// ListAutoCleanReauthCandidates 以 ID 游标列出达到清理年龄的 reauthRequired 账号。
 	ListAutoCleanReauthCandidates(ctx context.Context, markedBefore time.Time, includeDisabled bool, afterID uint64, limit int) ([]uint64, error)
 	// DeleteAutoCleanReauthCandidates 在事务内重新校验状态与年龄并跳过活动视频任务，返回实际删除 ID。

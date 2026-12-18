@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,6 +39,10 @@ func TestClassifyQualityHold(t *testing.T) {
 		{name: "thinking delivers", sig: QualityStreamSignals{HasThinking: true, HasReasoningDelta: true, VisibleTokens: 10}, want: QualityDeliver},
 		{name: "usage reasoning tokens alone withhold", sig: QualityStreamSignals{ReasoningTokens: 40, VisibleTokens: 80, Terminal: true}, want: QualityWithhold},
 		{name: "visible 32 no think withhold", sig: QualityStreamSignals{VisibleTokens: 32, Terminal: true}, want: QualityWithhold},
+		{name: "tool output without thinking withholds", sig: QualityStreamSignals{ToolOutput: true, Terminal: true}, want: QualityWithhold},
+		{name: "tool output waits for completion", sig: QualityStreamSignals{ToolOutput: true}, want: QualityWait},
+		{name: "tool output expires and withholds", sig: QualityStreamSignals{ToolOutput: true, HoldExpired: true}, want: QualityWithhold},
+		{name: "thinking and tool output delivers", sig: QualityStreamSignals{HasThinking: true, HasReasoningDelta: true, ToolOutput: true, Terminal: true}, want: QualityDeliver},
 		{name: "output 40 no think withhold", sig: QualityStreamSignals{OutputTokens: 40, Terminal: true}, want: QualityWithhold},
 		{name: "short visible output ignores inflated total", sig: QualityStreamSignals{VisibleTokens: 1, OutputTokens: 80, Terminal: true}, want: QualityDeliver},
 		{name: "short no think delivers", sig: QualityStreamSignals{VisibleTokens: 10, Terminal: true}, want: QualityDeliver},
@@ -58,6 +64,99 @@ func TestClassifyQualityHold(t *testing.T) {
 				t.Fatalf("ClassifyQualityHold() = %s, want %s", got, test.want)
 			}
 		})
+	}
+}
+
+func TestPeekQualityStreamToolOnlyWithholdsForEachProtocol(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol string
+		stream   string
+	}{
+		{
+			name:     "Responses function call",
+			protocol: qualityProtocolResponses,
+			stream: sse(
+				`data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","name":"lookup"}}`,
+				`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+			),
+		},
+		{
+			name:     "Chat tool calls",
+			protocol: qualityProtocolChat,
+			stream: sse(
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+				"data: [DONE]",
+			),
+		},
+		{
+			name:     "Anthropic tool use",
+			protocol: qualityProtocolAnthropic,
+			stream: sse(
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"lookup","input":{}}}`,
+				`event: message_stop`,
+				`data: {"type":"message_stop"}`,
+			),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			replay, verdict, _, _, err := peekQualityStream(context.Background(), io.NopCloser(strings.NewReader(test.stream)), test.protocol, QualityRetryRuntime{MinOutputTokens: 32})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			if verdict != QualityWithhold {
+				t.Fatalf("verdict = %s, want withhold", verdict)
+			}
+		})
+	}
+}
+
+func TestInspectQualityBodyClassifiesProtocols(t *testing.T) {
+	tests := []struct {
+		name      string
+		operation audit.Operation
+		body      string
+		want      QualityVerdict
+		thinking  bool
+		tool      bool
+	}{
+		{"Responses tool call", audit.OperationResponses, `{"output":[{"type":"function_call","name":"lookup"}]}`, QualityWithhold, false, true},
+		{"Responses reasoning", audit.OperationResponses, `{"output":[{"type":"reasoning","summary":[{"text":"considering"}]},{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}`, QualityDeliver, true, false},
+		{"Chat tool call", audit.OperationChat, `{"choices":[{"message":{"tool_calls":[{"id":"call_1"}]}}]}`, QualityWithhold, false, true},
+		{"Chat reasoning", audit.OperationChat, `{"choices":[{"message":{"reasoning_content":"considering","content":"answer"}}]}`, QualityDeliver, true, false},
+		{"Chat multimodal text", audit.OperationChat, `{"choices":[{"message":{"content":[{"type":"text","text":"` + strings.Repeat("visible answer ", 8) + `"}]}}]}`, QualityWithhold, false, false},
+		{"Messages tool use", audit.OperationMessages, `{"content":[{"type":"tool_use","id":"tool_1","name":"lookup"}]}`, QualityWithhold, false, true},
+		{"Messages thinking", audit.OperationMessages, `{"content":[{"type":"thinking","thinking":"considering"}]}`, QualityDeliver, true, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := inspectQualityBody([]byte(test.body), test.operation, 8)
+			if got.verdict != test.want || got.signals.HasThinking != test.thinking || got.signals.ToolOutput != test.tool {
+				t.Fatalf("inspection = %#v, want verdict %s thinking=%t tool=%t", got, test.want, test.thinking, test.tool)
+			}
+		})
+	}
+}
+
+func TestPeekQualityBodyPassesThroughBodiesOverLimit(t *testing.T) {
+	original := strings.Repeat("x", qualityBodyMaxBytes+4096)
+	body, _, checked, err := peekQualityBody(io.NopCloser(strings.NewReader(original)), audit.OperationResponses, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	if checked {
+		t.Fatal("oversized body was inspected")
+	}
+	replayed, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(replayed) != original {
+		t.Fatalf("replayed body length = %d, want %d", len(replayed), len(original))
 	}
 }
 
@@ -1245,7 +1344,7 @@ func TestPeekQualityStreamTerminalSemanticOutputIsNotEmpty(t *testing.T) {
 			stream: sse(
 				`data: {"type":"response.completed","response":{"id":"resp_1","output":[{"type":"function_call","call_id":"call_1","name":"read_file","arguments":"{}"}]}}`,
 			),
-			wantVerdict: QualityDeliver,
+			wantVerdict: QualityWithhold,
 		},
 		{
 			name:     "responses streamed function call",
@@ -1254,7 +1353,7 @@ func TestPeekQualityStreamTerminalSemanticOutputIsNotEmpty(t *testing.T) {
 				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read_file","arguments":""}}`,
 				`data: {"type":"response.completed","response":{"id":"resp_1","output":[]}}`,
 			),
-			wantVerdict: QualityDeliver,
+			wantVerdict: QualityWithhold,
 		},
 		{
 			name:     "chat tool call",
@@ -1262,7 +1361,7 @@ func TestPeekQualityStreamTerminalSemanticOutputIsNotEmpty(t *testing.T) {
 			stream: sse(
 				`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
 			),
-			wantVerdict: QualityDeliver,
+			wantVerdict: QualityWithhold,
 		},
 		{
 			name:     "anthropic tool use",
@@ -1271,7 +1370,7 @@ func TestPeekQualityStreamTerminalSemanticOutputIsNotEmpty(t *testing.T) {
 				`data: {"type":"content_block_start","content_block":{"type":"tool_use","id":"tool_1","name":"read_file","input":{}}}`,
 				`data: {"type":"message_stop"}`,
 			),
-			wantVerdict: QualityDeliver,
+			wantVerdict: QualityWithhold,
 		},
 		{
 			name:     "responses aggregate long text",
@@ -1304,6 +1403,109 @@ func TestPeekQualityStreamTerminalSemanticOutputIsNotEmpty(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQualityFixturesClassifyToolStreamsAndNonStreamingProtocols(t *testing.T) {
+	tests := []struct {
+		name     string
+		file     string
+		request  string
+		protocol string
+	}{
+		{"healthy Responses tool stream", "tl5-676.json", "responses_tool", qualityProtocolResponses},
+		{"healthy Chat tool stream", "tl5-676.json", "chat_tool", qualityProtocolChat},
+		{"healthy Messages thinking stream", "tl5-676.json", "messages_think", qualityProtocolAnthropic},
+		{"healthy Responses forced tool stream", "tl5-676.json", "responses_tool_forced", qualityProtocolResponses},
+		{"degraded Responses forced tool stream", "tl6-1367.json", "responses_tool_forced", qualityProtocolResponses},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream := readQualityFixture(t, test.file, test.request)
+			replay, verdict, _, _, err := peekQualityStream(context.Background(), io.NopCloser(strings.NewReader(stream)), test.protocol, QualityRetryRuntime{MinOutputTokens: 8})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			want := QualityDeliver
+			if strings.Contains(test.file, "1367") {
+				want = QualityWithhold
+			}
+			if verdict != want {
+				t.Fatalf("fixture verdict = %s, want %s", verdict, want)
+			}
+		})
+	}
+
+	for _, test := range []struct {
+		name      string
+		file      string
+		request   string
+		operation audit.Operation
+	}{
+		{"Responses", "tl7-676.json", "ns_responses", audit.OperationResponses},
+		{"Chat", "tl7-676.json", "ns_chat", audit.OperationChat},
+		{"Messages", "tl7-676.json", "ns_messages_think", audit.OperationMessages},
+		{"Responses with tool", "tl7-676.json", "ns_responses_tool", audit.OperationResponses},
+	} {
+		t.Run("nonstream healthy "+test.name, func(t *testing.T) {
+			got := inspectQualityBody([]byte(readQualityFixture(t, test.file, test.request)), test.operation, 8)
+			if got.verdict != QualityDeliver || !got.signals.HasThinking {
+				t.Fatalf("healthy fixture inspection = %#v", got)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name      string
+		request   string
+		operation audit.Operation
+	}{
+		{"Responses", "ns_responses", audit.OperationResponses},
+		{"Chat", "ns_chat", audit.OperationChat},
+		{"Responses with tool", "ns_responses_tool", audit.OperationResponses},
+	} {
+		t.Run("nonstream degraded "+test.name, func(t *testing.T) {
+			got := inspectQualityBody([]byte(readQualityFixture(t, "tl7-1367.json", test.request)), test.operation, 8)
+			if got.verdict != QualityWithhold || got.signals.HasThinking {
+				t.Fatalf("degraded fixture inspection = %#v", got)
+			}
+		})
+	}
+}
+
+func readQualityFixture(t *testing.T, file, request string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "quality", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Reqs []struct {
+			Name   string              `json:"name"`
+			Chunks [][]json.RawMessage `json:"chunks"`
+		} `json:"reqs"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range fixture.Reqs {
+		if entry.Name != request {
+			continue
+		}
+		var result strings.Builder
+		for _, chunk := range entry.Chunks {
+			if len(chunk) < 2 {
+				continue
+			}
+			var data string
+			if err := json.Unmarshal(chunk[1], &data); err != nil {
+				t.Fatal(err)
+			}
+			result.WriteString(data)
+		}
+		return result.String()
+	}
+	t.Fatalf("fixture %q has no request %q", file, request)
+	return ""
 }
 
 func TestPeekQualityStreamEmptyEOFRequestsAnotherAccount(t *testing.T) {
@@ -1998,7 +2200,121 @@ func TestAttemptLoopQualityFailOpenFallbackAndTotalAttemptCap(t *testing.T) {
 func TestNormalizeQualityRetryDefaults(t *testing.T) {
 	t.Parallel()
 	got := normalizeQualityRetry(QualityRetryRuntime{Enabled: true})
-	if !got.Enabled || got.MaxAttempts != 6 || got.MinOutputTokens != 8 || got.OnExhausted != qualityRetryFailClosed || got.HoldTimeout != 30*time.Second || got.AccountCooldown != 12*time.Hour || got.IdleAccountCooldown != 15*time.Minute || got.MinEncryptedBytes != defaultMinEncryptedBytes || got.EncryptedBytesPerReasoningToken != defaultEncryptedBytesPerReasoningToken {
+	if !got.Enabled || got.MaxAttempts != 6 || got.MinOutputTokens != 8 || got.OnExhausted != qualityRetryFailClosed || got.HoldTimeout != 30*time.Second || got.AccountCooldown != 12*time.Hour || got.IdleAccountCooldown != 15*time.Minute || got.MinEncryptedBytes != defaultMinEncryptedBytes || got.EncryptedBytesPerReasoningToken != defaultEncryptedBytesPerReasoningToken || got.Recovery.Interval != 30*time.Minute || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" {
 		t.Fatalf("defaults = %#v", got)
+	}
+}
+
+func TestShouldCheckQualityBodyGates(t *testing.T) {
+	cfg := QualityRetryRuntime{Enabled: true}
+	route := modeldomain.Route{Provider: accountdomain.ProviderBuild, UpstreamModel: "grok-4.6"}
+	input := Input{PublicModel: "grok-4.6", Body: []byte(`{"input":"hello"}`)}
+	if !shouldCheckQualityBody(input, nil, route, audit.OperationResponses, cfg) {
+		t.Fatal("non-streaming Responses should be checked")
+	}
+	if shouldCheckQualityBody(input, nil, route, audit.OperationMessages, cfg) {
+		t.Fatal("Messages without requested thinking must be skipped")
+	}
+	input.Body = []byte(`{"thinking":{"type":"enabled","budget_tokens":1024}}`)
+	if !shouldCheckQualityBody(input, nil, route, audit.OperationMessages, cfg) {
+		t.Fatal("Messages with requested thinking should be checked")
+	}
+	input.Streaming = true
+	if shouldCheckQualityBody(input, nil, route, audit.OperationMessages, cfg) {
+		t.Fatal("streaming requests must use the stream hold path")
+	}
+}
+
+func TestQualityScannerRecognizesMessagesReasoningDeltaMarker(t *testing.T) {
+	state := qualityScanState{protocol: qualityProtocolAnthropic}
+	ObserveQualityChunk(&state, []byte(qualityReasoningDeltaSSEComment+"\n\n"))
+	signals := state.signals()
+	if !signals.HasThinking || !signals.HasReasoningDelta {
+		t.Fatalf("signals = %#v, want real reasoning evidence", signals)
+	}
+}
+
+func TestNonStreamingQualityHoldRetriesAndReturnsSecondAccountBody(t *testing.T) {
+	ctx := context.Background()
+	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "quality-body-loop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	accountRepo := relational.NewAccountRepository(database)
+	modelRepo := relational.NewModelRepository(database)
+	auditRepo := relational.NewAuditRepository(database)
+	responseRepo := relational.NewResponseRepository(database)
+	keyRepo := relational.NewClientKeyRepository(database)
+
+	credentials := make([]accountdomain.Credential, 0, 2)
+	for index, name := range []string{"quality-body-no-thinking", "quality-body-thinking"} {
+		credential, _, createErr := accountRepo.UpsertByIdentity(ctx, accountdomain.Credential{
+			Provider: accountdomain.ProviderBuild, Name: name, SourceKey: name,
+			EncryptedAccessToken: name, EncryptedRefreshToken: "refresh-" + name,
+			ExpiresAt: time.Now().Add(time.Hour), Enabled: true,
+			AuthStatus: accountdomain.AuthStatusActive, Priority: 200 - index, MaxConcurrent: 1,
+		})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		credentials = append(credentials, credential)
+	}
+	if err := modelRepo.UpsertDiscovered(ctx, accountdomain.ProviderBuild, []string{"grok-4.6"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range credentials {
+		if err := modelRepo.ReplaceAccountCapabilities(ctx, credential.ID, []string{"grok-4.6"}, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := keyRepo.Create(ctx, clientkey.Key{
+		Name: "quality-body-key", Prefix: "qbody", SecretHash: strings.Repeat("c", 64),
+		EncryptedSecret: "encrypted", Enabled: true, RPMLimit: 120, MaxConcurrent: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noThinking := `{"id":"resp-bad","output":[{"type":"message","content":[{"type":"output_text","text":"` + strings.Repeat("bad answer ", 8) + `"}]}]}`
+	thinking := `{"id":"resp-good","output":[{"type":"reasoning","summary":[{"text":"real reasoning"}]},{"type":"message","content":[{"type":"output_text","text":"good answer"}]}]}`
+	adapter := &scriptedBuildAdapter{responses: map[uint64][]scriptedBuildResponse{
+		credentials[0].ID: {{status: http.StatusOK, body: noThinking}},
+		credentials[1].ID: {{status: http.StatusOK, body: thinking}},
+	}}
+	registry := provider.NewRegistry(adapter)
+	sticky := memory.NewStickyStore()
+	accountService := accountapp.NewService(accountRepo, auditRepo, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil)
+	selector := NewSelector(accountRepo, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
+	service := NewService(modelRepo, auditRepo, accountService, clientkeyapp.NewService(nil, nil, nil, 60, 4, nil), registry, selector, responseRepo, 3)
+	service.UpdateQualityRetry(QualityRetryRuntime{Enabled: true, MaxAttempts: 2, MinOutputTokens: 8, OnExhausted: qualityRetryFailOpen})
+
+	result, err := service.CreateResponse(ctx, Input{
+		RequestID: "req-quality-body", ClientKey: key, PublicModel: "grok-4.6",
+		Body: []byte(`{"model":"grok-4.6","input":"explain briefly","stream":false}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Finalize(Usage{}, "resp-good", "")
+	_ = result.Body.Close()
+	if !strings.Contains(string(body), "good answer") || strings.Contains(string(body), "bad answer") {
+		t.Fatalf("response body = %s; want second account body only", body)
+	}
+	if attempts := adapter.Attempts(); len(attempts) != 2 || attempts[0] != credentials[0].ID || attempts[1] != credentials[1].ID {
+		t.Fatalf("attempts = %v, want both accounts in order", attempts)
+	}
+	penalized, err := accountRepo.Get(ctx, credentials[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if penalized.LastError != lastErrorMissingThinking || penalized.CooldownUntil == nil {
+		t.Fatalf("first account was not penalized: %#v", penalized)
 	}
 }

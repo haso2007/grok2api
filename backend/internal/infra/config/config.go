@@ -300,9 +300,19 @@ type QualityGuardRequestRetryConfig struct {
 	AccountCooldown Duration `yaml:"accountCooldown"`
 	// IdleAccountCooldown cools an account after a truly empty upstream
 	// stream. Independent of accountCooldown (missing-thinking). Zero uses 15m.
-	IdleAccountCooldown             Duration `yaml:"idleAccountCooldown"`
-	MinEncryptedBytes               int      `yaml:"minEncryptedBytes"`
-	EncryptedBytesPerReasoningToken int      `yaml:"encryptedBytesPerReasoningToken"`
+	IdleAccountCooldown             Duration              `yaml:"idleAccountCooldown"`
+	MinEncryptedBytes               int                   `yaml:"minEncryptedBytes"`
+	EncryptedBytesPerReasoningToken int                   `yaml:"encryptedBytesPerReasoningToken"`
+	Recovery                        QualityRecoveryConfig `yaml:"recovery"`
+}
+
+type QualityRecoveryConfig struct {
+	Enabled     bool     `yaml:"enabled"`
+	Interval    Duration `yaml:"interval"`
+	Passes      int      `yaml:"passes"`
+	Batch       int      `yaml:"batch"`
+	ClientKeyID uint64   `yaml:"clientKeyId"`
+	Model       string   `yaml:"model"`
 }
 
 type ClientKeyDefaultsConfig struct {
@@ -963,6 +973,7 @@ func defaultConfig() Config {
 				MaxAttempts: 6, HoldTimeout: Duration(30 * time.Second), MinOutputTokens: 8, OnExhausted: "fail_closed",
 				AccountCooldown: Duration(12 * time.Hour), IdleAccountCooldown: Duration(15 * time.Minute),
 				MinEncryptedBytes: 256, EncryptedBytesPerReasoningToken: 4,
+				Recovery: QualityRecoveryConfig{Interval: Duration(30 * time.Minute), Passes: 2, Batch: 10, Model: "grok-4.7"},
 			},
 		},
 		ClientKeyDefaults: ClientKeyDefaultsConfig{RPMLimit: clientkeydomain.DefaultRPMLimit, MaxConcurrent: clientkeydomain.DefaultMaxConcurrent},

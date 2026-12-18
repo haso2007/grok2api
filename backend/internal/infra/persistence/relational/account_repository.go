@@ -2207,7 +2207,11 @@ func (r *AccountRepository) UpdateTokens(ctx context.Context, id uint64, accessT
 		if err := tx.Model(&accountCredentialModel{}).Where("account_id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		return tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{"auth_status": string(account.AuthStatusActive), "last_error": "", "reauth_marked_at": nil}).Error
+		return tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{
+			"auth_status":      string(account.AuthStatusActive),
+			"last_error":       gorm.Expr("CASE WHEN last_error IN (?, ?) THEN last_error ELSE ? END", account.LastErrorMissingThinking, account.LastErrorMissingThinkingDisabled, ""),
+			"reauth_marked_at": nil,
+		}).Error
 	}); err != nil {
 		return account.Credential{}, err
 	}

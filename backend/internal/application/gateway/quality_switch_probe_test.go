@@ -267,6 +267,48 @@ func TestCreateResponseSwitchProbeUsesLeasedBilling(t *testing.T) {
 	}
 }
 
+func TestCreateResponseSwitchProbePassesDoNotConsumeQualityAttemptBudget(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+	accountC, _, err := env.accounts.UpsertByIdentity(context.Background(), accountdomain.Credential{
+		Provider: accountdomain.ProviderBuild, Name: "quality-switch-c", SourceKey: "quality-switch-c",
+		EncryptedAccessToken: "quality-switch-c-token", ExpiresAt: time.Now().Add(time.Hour),
+		Enabled: true, AuthStatus: accountdomain.AuthStatusActive, Priority: 50, MaxConcurrent: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.models.ReplaceAccountCapabilities(context.Background(), accountC.ID, []string{"grok-4.7"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	configureQualitySwitchProbe(env, 1, true)
+	var actualAccounts []uint64
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		actualAccounts = append(actualAccounts, request.Credential.ID)
+		return qualitySwitchResponse(http.StatusBadGateway, "temporary upstream error"), nil
+	}
+	result, err := env.service.CreateResponse(context.Background(), qualitySwitchMultiTurnInput(env, "switch-pass-does-not-consume-budget"))
+	if result != nil && result.Body != nil {
+		_ = result.Body.Close()
+	}
+	if err == nil && result == nil {
+		t.Fatal("CreateResponse() returned neither a result nor an error")
+	}
+	if len(actualAccounts) != 3 {
+		t.Fatalf("real request accounts = %v, want failover across all 3 accounts despite MaxAttempts=1", actualAccounts)
+	}
+	seen := map[uint64]bool{}
+	for _, id := range actualAccounts {
+		seen[id] = true
+	}
+	if !seen[accountA.ID] || !seen[accountB.ID] || !seen[accountC.ID] {
+		t.Fatalf("real requests used %v; want accounts %d, %d, and %d", actualAccounts, accountA.ID, accountB.ID, accountC.ID)
+	}
+}
+
 func TestCreateResponseProbeErrorForwardsRealRequestWithoutPenalty(t *testing.T) {
 	env := newQualityRecoveryTestEnvironment(t, nil, 0)
 	accountA := makeQualitySwitchAccountHealthy(t, env)

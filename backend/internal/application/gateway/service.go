@@ -1333,7 +1333,7 @@ attemptLoop:
 			lastFailure = newCredentialUpstreamFailure(err, lease.Credential.ID, lease.Credential.Name)
 			continue
 		}
-		if qualityHoldEnabled || qualityBodyEnabled || qualitySwitchProbeActive {
+		if qualityHoldEnabled || qualityBodyEnabled {
 			qualityAccountAttempts++
 		}
 		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
@@ -1342,6 +1342,7 @@ attemptLoop:
 			case qualitySwitchProbePass:
 				s.markQualityVerified(credential.ID, time.Now().UTC())
 			case qualitySwitchProbeWithheld:
+				qualityAccountAttempts++
 				s.applyMissingThinkingPenalty(ctx, input.RequestID, credential, holdCfg.AccountCooldown, holdCfg.AutoDisable)
 				lease.Release()
 				lastErr = errQualityDegraded

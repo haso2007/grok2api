@@ -21,8 +21,10 @@ import (
 )
 
 type qualityRecoveryTestAdapter struct {
-	status int
-	body   io.ReadCloser
+	status    int
+	body      io.ReadCloser
+	responses map[uint64]io.ReadCloser
+	attempts  []uint64
 }
 
 type qualityRecoveryTestReadError struct {
@@ -31,9 +33,10 @@ type qualityRecoveryTestReadError struct {
 }
 
 type qualityRecoveryTimedStream struct {
-	chunks []string
-	delays []time.Duration
-	index  int
+	chunks      []string
+	delays      []time.Duration
+	index       int
+	firstReadAt time.Time
 }
 
 func (r *qualityRecoveryTimedStream) Read(buffer []byte) (int, error) {
@@ -41,6 +44,9 @@ func (r *qualityRecoveryTimedStream) Read(buffer []byte) (int, error) {
 		return 0, io.EOF
 	}
 	time.Sleep(r.delays[r.index])
+	if r.index == 0 {
+		r.firstReadAt = time.Now()
+	}
 	n := copy(buffer, r.chunks[r.index])
 	r.index++
 	return n, nil
@@ -67,21 +73,28 @@ func (a *qualityRecoveryTestAdapter) Definition() provider.Definition {
 	return definition
 }
 
-func (a *qualityRecoveryTestAdapter) ForwardResponse(context.Context, provider.ResponseResourceRequest) (*provider.Response, error) {
+func (a *qualityRecoveryTestAdapter) ForwardResponse(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+	body := a.body
+	if a.responses != nil {
+		body = a.responses[request.Credential.ID]
+	}
+	a.attempts = append(a.attempts, request.Credential.ID)
 	return &provider.Response{
 		StatusCode: a.status,
 		Status:     http.StatusText(a.status),
 		Header:     make(http.Header),
-		Body:       a.body,
+		Body:       body,
 	}, nil
 }
 
 type qualityRecoveryTestEnvironment struct {
 	service    *Service
 	accounts   *relational.AccountRepository
+	models     *relational.ModelRepository
 	audits     *relational.AuditRepository
 	keys       *relational.ClientKeyRepository
 	billing    *qualityRecoveryBillingRepository
+	adapter    *qualityRecoveryTestAdapter
 	credential accountdomain.Credential
 	key        clientkey.Key
 }
@@ -173,7 +186,7 @@ func newQualityRecoveryTestEnvironment(t *testing.T, body io.ReadCloser, billing
 		Recovery:    QualityRecoveryRuntime{ClientKeyID: key.ID, Model: "grok-4.7"},
 	})
 	return qualityRecoveryTestEnvironment{
-		service: service, accounts: accounts, audits: audits, keys: keys, billing: billing,
+		service: service, accounts: accounts, models: models, audits: audits, keys: keys, billing: billing, adapter: adapter,
 		credential: credential, key: key,
 	}
 }
@@ -310,5 +323,96 @@ func TestHeldStreamAuditFirstTokenUsesPeekOutputTime(t *testing.T) {
 	}
 	if *records[0].FirstTokenMS > 300 || records[0].DurationMS-*records[0].FirstTokenMS < 250 {
 		t.Fatalf("held stream timing first=%dms duration=%dms; want first output near 120ms and well before completion", *records[0].FirstTokenMS, records[0].DurationMS)
+	}
+}
+
+func TestHeldStreamRetryAuditUsesDeliveredAccountFirstOutputTime(t *testing.T) {
+	first := &qualityRecoveryTimedStream{
+		chunks: []string{
+			`data: {"type":"response.output_text.delta","delta":"This answer has enough visible words to cross the output threshold."}` + "\n\n",
+			`data: {"type":"response.completed","response":{"id":"resp-held-retry-first","model":"grok-4.7","usage":{"input_tokens":10,"output_tokens":12,"total_tokens":22,"output_tokens_details":{"reasoning_tokens":12}}}}` + "\n\n",
+		},
+		delays: []time.Duration{80 * time.Millisecond, 80 * time.Millisecond},
+	}
+	second := &qualityRecoveryTimedStream{
+		chunks: []string{
+			`data: {"type":"response.output_text.delta","delta":"A healthy answer appears here."}` + "\n\n",
+			`data: {"type":"response.completed","response":{"id":"resp-held-retry-second","model":"grok-4.7","usage":{"input_tokens":10,"output_tokens":7,"total_tokens":17,"output_tokens_details":{"reasoning_tokens":0}}}}` + "\n\n",
+		},
+		delays: []time.Duration{250 * time.Millisecond, 60 * time.Millisecond},
+	}
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	ctx := context.Background()
+	firstAccount := env.credential
+	firstAccount.LastError = ""
+	firstAccount.CooldownUntil = nil
+	firstAccount.Priority = 200
+	firstAccount.ExpiresAt = time.Now().Add(time.Hour)
+	firstAccount, err := env.accounts.Update(ctx, firstAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondAccount, _, err := env.accounts.UpsertByIdentity(ctx, accountdomain.Credential{
+		Provider: accountdomain.ProviderBuild, Name: "quality-recovery-second", SourceKey: "quality-recovery-second",
+		EncryptedAccessToken: "quality-recovery-second-token", ExpiresAt: time.Now().Add(time.Hour),
+		Enabled: true, AuthStatus: accountdomain.AuthStatusActive, Priority: 100, MaxConcurrent: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.models.ReplaceAccountCapabilities(ctx, secondAccount.ID, []string{"grok-4.7"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	env.adapter.responses = map[uint64]io.ReadCloser{
+		firstAccount.ID:  first,
+		secondAccount.ID: second,
+	}
+	env.service.UpdateMaxAttempts(2)
+	cfg := env.service.qualityRetryConfig()
+	cfg.MaxAttempts = 2
+	env.service.UpdateQualityRetry(cfg)
+
+	requestStarted := time.Now()
+	result, err := env.service.CreateResponse(ctx, Input{
+		RequestID: "held-retry-first-token-timing", ClientKey: env.key, PublicModel: "grok-4.7",
+		Body: []byte(`{"model":"grok-4.7","input":"Give a short answer.","stream":true}`), Streaming: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.MarkFirstToken != nil {
+		result.MarkFirstToken()
+	}
+	if _, err := io.Copy(io.Discard, result.Body); err != nil {
+		t.Fatal(err)
+	}
+	result.Finalize(Usage{Reported: true, InputTokens: 10, OutputTokens: 7, TotalTokens: 17}, "resp-held-retry-second", "")
+	_ = result.Body.Close()
+
+	if len(env.adapter.attempts) != 2 || env.adapter.attempts[0] != firstAccount.ID || env.adapter.attempts[1] != secondAccount.ID {
+		t.Fatalf("quality retry accounts = %#v, want first account %d withheld then second account %d delivered", env.adapter.attempts, firstAccount.ID, secondAccount.ID)
+	}
+	if !first.firstReadAt.Before(second.firstReadAt) {
+		t.Fatalf("stream output times first=%v second=%v; want t2 > t1", first.firstReadAt, second.firstReadAt)
+	}
+	records, _, err := env.audits.List(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deliveredFirstTokenMS int64
+	foundDeliveredRecord := false
+	for _, record := range records {
+		if record.AccountID != nil && *record.AccountID == secondAccount.ID && record.FirstTokenMS != nil {
+			deliveredFirstTokenMS = *record.FirstTokenMS
+			foundDeliveredRecord = true
+			break
+		}
+	}
+	if !foundDeliveredRecord {
+		t.Fatalf("no delivered-account audit with first-token time: %#v", records)
+	}
+	wantFirstTokenMS := second.firstReadAt.Sub(requestStarted).Milliseconds()
+	if delta := deliveredFirstTokenMS - wantFirstTokenMS; delta < -100 || delta > 100 {
+		t.Fatalf("delivered account first-token time=%dms, want near second stream output at %dms (first stream output at %dms)", deliveredFirstTokenMS, wantFirstTokenMS, first.firstReadAt.Sub(requestStarted).Milliseconds())
 	}
 }

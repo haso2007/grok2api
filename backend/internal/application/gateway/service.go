@@ -1220,6 +1220,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		credential        accountdomain.Credential
 		usage             Usage
 		upstreamStartedAt time.Time
+		firstOutputAt     time.Time
 	}
 	var fallback *qualityFallback
 	discardFallback := func(recordDegraded bool) {
@@ -1628,6 +1629,7 @@ attemptLoop:
 			}
 			continue
 		}
+		var heldFirstOutputAt time.Time
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
 			if observeAccountHealth {
 				s.selector.markSuccess(ctx, credential, lease.QuotaProbe)
@@ -1679,9 +1681,6 @@ attemptLoop:
 			if qualityHoldEnabled {
 				inspectionStarted := time.Now()
 				replay, verdict, peekUsage, _, signals, peekErr := peekQualityStreamDetailed(ctx, response.Body, qualityProtocolForOperation(operation), holdCfg)
-				if firstToken != nil && !signals.FirstOutputAt.IsZero() {
-					firstToken.markAt(signals.FirstOutputAt)
-				}
 				if peekErr != nil {
 					if replay != nil {
 						_ = replay.Close()
@@ -1726,6 +1725,9 @@ attemptLoop:
 						s.cancelBillingReservation(eventID)
 						return nil, errQualityRecoveryWithheld
 					}
+					if firstToken != nil && !signals.FirstOutputAt.IsZero() {
+						firstToken.markAt(signals.FirstOutputAt)
+					}
 					return handoffResponse(response, lease, credential, responseStartedAt), nil
 				}
 				hasNextAccount := qualityCrossAccountReplay && attemptPolicy.hasNext(attempt) && qualityAccountAttempts < holdCfg.MaxAttempts
@@ -1741,7 +1743,10 @@ attemptLoop:
 				case QualityActionRetry:
 					if deferFailOpenAudit {
 						discardFallback(true)
-						fallback = &qualityFallback{response: response, lease: lease, credential: credential, usage: peekUsage, upstreamStartedAt: responseStartedAt}
+						fallback = &qualityFallback{
+							response: response, lease: lease, credential: credential, usage: peekUsage,
+							upstreamStartedAt: responseStartedAt, firstOutputAt: signals.FirstOutputAt,
+						}
 						lease.completeSelectorObservation(true)
 						lease.Release()
 					} else {
@@ -1769,9 +1774,11 @@ attemptLoop:
 					break attemptLoop
 				case QualityActionDeliverLast:
 					discardFallback(true)
+					heldFirstOutputAt = signals.FirstOutputAt
 					s.logger.Info("quality_degraded_deliver_last", "request_id", input.RequestID, "account_id", credential.ID, "quality_attempt", qualityAccountAttempts, "output_tokens", peekUsage.OutputTokens)
 				case QualityActionDeliver:
 					discardFallback(true)
+					heldFirstOutputAt = signals.FirstOutputAt
 				}
 				if !commit.KeepBody {
 					_ = response.Body.Close()
@@ -1796,7 +1803,13 @@ attemptLoop:
 			selected := fallback
 			fallback = nil
 			s.logger.Info("quality_degraded_fallback", "request_id", input.RequestID, "account_id", selected.credential.ID, "quality_attempts", qualityAccountAttempts)
+			if firstToken != nil && !selected.firstOutputAt.IsZero() {
+				firstToken.markAt(selected.firstOutputAt)
+			}
 			return handoffResponse(selected.response, selected.lease, selected.credential, selected.upstreamStartedAt), nil
+		}
+		if firstToken != nil && !heldFirstOutputAt.IsZero() {
+			firstToken.markAt(heldFirstOutputAt)
 		}
 		return handoffResponse(response, lease, credential, responseStartedAt), nil
 	}
@@ -1805,6 +1818,9 @@ attemptLoop:
 			selected := fallback
 			fallback = nil
 			s.logger.Info("quality_degraded_fallback", "request_id", input.RequestID, "account_id", selected.credential.ID, "quality_attempts", qualityAccountAttempts)
+			if firstToken != nil && !selected.firstOutputAt.IsZero() {
+				firstToken.markAt(selected.firstOutputAt)
+			}
 			return handoffResponse(selected.response, selected.lease, selected.credential, selected.upstreamStartedAt), nil
 		}
 		discardFallback(true)

@@ -382,7 +382,7 @@ type ResponseResourceRequest struct {
 // NormalizedRequestMetadata contains safe request attributes that may be kept
 // in audit records. It must never contain request content or credentials.
 type NormalizedRequestMetadata struct {
-	ReasoningEffort string
+	ReasoningEffort   string
 	ReasoningDisabled bool
 }
 

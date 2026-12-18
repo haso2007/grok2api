@@ -128,6 +128,7 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 		{name: "Messages disabled thinking", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"disabled"}}`},
 		{name: "Messages zero thinking budget", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"enabled","budget_tokens":0}}`},
 		{name: "Messages explicit none", operation: conversation.OperationMessages, body: `{"input":"hello","reasoning":{"effort":"none"}}`, wantEffort: "none", wantObject: true},
+		{name: "Messages existing encrypted include", operation: conversation.OperationMessages, body: `{"input":"hello","include":["reasoning.encrypted_content"]}`, wantSummary: "concise", wantObject: true},
 		{name: "native Responses remains caller controlled", operation: conversation.OperationResponses, body: `{"input":"hello"}`},
 	}
 	for _, test := range tests {
@@ -156,6 +157,25 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 			}
 			if effort, _ := reasoning["effort"].(string); effort != test.wantEffort {
 				t.Fatalf("effort = %q, want %q", effort, test.wantEffort)
+			}
+			if test.operation == conversation.OperationMessages && test.wantSummary != "" {
+				values, ok := payload["include"].([]any)
+				if !ok {
+					t.Fatalf("Messages include = %#v, want array", payload["include"])
+				}
+				encryptedContentCount := 0
+				for _, value := range values {
+					if value == "reasoning.encrypted_content" {
+						encryptedContentCount++
+					}
+				}
+				if encryptedContentCount != 1 {
+					t.Fatalf("Messages encrypted include count = %d, want 1: %#v", encryptedContentCount, values)
+				}
+			} else if test.operation == conversation.OperationMessages {
+				if _, exists := payload["include"]; exists {
+					t.Fatalf("Messages include = %#v, want no injected include", payload["include"])
+				}
 			}
 		})
 	}

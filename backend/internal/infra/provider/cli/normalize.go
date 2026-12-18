@@ -131,7 +131,7 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 			changed = true
 		}
 	}
-	defaultsChanged, err := applyBuildResponseDefaults(payload)
+	defaultsChanged, err := applyBuildResponseDefaults(payload, operation != conversation.OperationMessages || !buildRequestDisablesReasoning(payload))
 	if err != nil {
 		return false, err
 	}
@@ -213,11 +213,14 @@ func buildReasoningEffort(payload map[string]json.RawMessage) (string, bool) {
 
 // applyBuildResponseDefaults mirrors the official Grok Build client boundary.
 // Explicit store=true remains a caller choice; only an absent/null value is made ZDR-safe.
-func applyBuildResponseDefaults(payload map[string]json.RawMessage) (bool, error) {
+func applyBuildResponseDefaults(payload map[string]json.RawMessage, includeEncryptedReasoning bool) (bool, error) {
 	changed := false
 	if raw, exists := payload["store"]; !exists || isEmptyJSON(raw) {
 		payload["store"] = mustJSON(false)
 		changed = true
+	}
+	if !includeEncryptedReasoning {
+		return changed, nil
 	}
 
 	var includes []string

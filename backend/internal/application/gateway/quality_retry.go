@@ -86,6 +86,7 @@ type QualityRecoveryRuntime struct {
 // QualityStreamSignals is the hold classifier input. Tests drive this
 // directly and via ObserveQualityChunk on SSE fixtures.
 type QualityStreamSignals struct {
+	Protocol          string
 	HasThinking       bool
 	HasReasoningDelta bool
 	ToolOutput        bool
@@ -302,22 +303,60 @@ func qualityIsCipherDrool(sig QualityStreamSignals, minOutput int64) bool {
 	return false
 }
 
+func qualityIsDump(sig QualityStreamSignals, minOutput int64) bool {
+	return qualityIsBurstDump(sig, minOutput) ||
+		qualityIsCipherDrool(sig, minOutput) ||
+		qualityIsFakeEncryptedDump(sig, minOutput) ||
+		qualityIsFastReasoningRatioDump(sig)
+}
+
 // ClassifyQualityHold decides whether a held stream may be forwarded.
-// Dump detectors run first so plaintext thinking cannot veto a 1ms
-// reasoning-ratio dump, and vis<minOutput cannot skip fake-enc/burst.
-// Remaining plaintext deltas still deliver. Cipher-only HasThinking waits
-// until visible text has streamed for 2s or the stream ends.
+// Before terminal or hold expiry, only a real reasoning delta can deliver early.
 func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdict {
 	if minOutput <= 0 {
 		minOutput = defaultQualityMinOutput
 	}
-	if sig.ToolOutput && !sig.HasReasoningDelta {
-		if sig.Terminal || sig.HoldExpired {
+	if !sig.Terminal {
+		if !sig.HoldExpired {
+			if sig.HasReasoningDelta {
+				return QualityDeliver
+			}
+			return QualityWait
+		}
+
+		if sig.ToolOutput {
+			return QualityDeliver
+		}
+		hasReasoningEvidence := sig.EncryptedBytes > 0 || sig.ReasoningTokens > 0
+		if !hasReasoningEvidence {
+			if sig.HasReasoningDelta || sig.VisibleTokens > 0 || sig.OutputTokens > 0 {
+				return QualityDeliver
+			}
+			return QualityWait
+		}
+		if sig.HasReasoningDelta {
+			return QualityDeliver
+		}
+		if sig.VisibleTokens >= minOutput {
 			return QualityWithhold
 		}
-		return QualityWait
+		if qualityIsDump(sig, minOutput) {
+			return QualityWithhold
+		}
+		return QualityDeliver
 	}
-	if qualityIsBurstDump(sig, minOutput) || qualityIsCipherDrool(sig, minOutput) || qualityIsFakeEncryptedDump(sig, minOutput) || qualityIsFastReasoningRatioDump(sig) {
+
+	if sig.ToolOutput {
+		return QualityDeliver
+	}
+	noReasoningEvidence := sig.EncryptedBytes == 0 && !sig.HasReasoningDelta &&
+		(sig.Protocol == qualityProtocolAnthropic || sig.UsageReported && sig.ReasoningTokens == 0)
+	if noReasoningEvidence {
+		if sig.VisibleTokens > 0 || sig.OutputTokens > 0 {
+			return QualityDeliver
+		}
+	}
+	if qualityIsDump(sig, minOutput) {
 		return QualityWithhold
 	}
 	if sig.HasThinking {
@@ -487,9 +526,9 @@ func shouldHoldQualityStream(input Input, ownership *inferencedomain.ResponseOwn
 		return false
 	}
 	// TUI commonly declares tools and follow-ups carry previous_response_id.
-	// They still need quality classification, but replay safety is decided
-	// separately: detecting a degraded response must not imply that an
-	// account-bound or side-effecting request can run on another account.
+	// Replay safety stays separate from the first-turn quality gate: a quality
+	// decision never implies that an account-bound or side-effecting call can
+	// run on another account.
 	if qualityRequestDisablesReasoning(input.Body) {
 		return false
 	}

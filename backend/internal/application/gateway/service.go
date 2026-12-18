@@ -1030,6 +1030,11 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	holdCfg := s.qualityRetryConfig()
 	qualityHoldEnabled := shouldHoldQualityStream(input, ownership, route, operation, holdCfg) || input.qualityRecoveryProbe && input.Streaming
 	qualityBodyEnabled := shouldCheckQualityBody(input, ownership, route, operation, holdCfg)
+	if !input.qualityRecoveryProbe && (qualityHoldEnabled || qualityBodyEnabled) && !qualityRequestIsFirstTurn(operation, input.Body) {
+		s.logger.Debug("quality_check_skipped_multi_turn", "request_id", input.RequestID, "operation", operation)
+		qualityHoldEnabled = false
+		qualityBodyEnabled = false
+	}
 	qualityCrossAccountReplay := canReplayQualityHoldAcrossAccounts(input, ownership)
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), ownership != nil || input.ForcedAccountID != 0)
 	idempotencyID, _ := security.NewOpaqueToken(18)
@@ -1225,7 +1230,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	}
 attemptLoop:
 	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
-		if qualityHoldEnabled && qualityAccountAttempts >= holdCfg.MaxAttempts {
+		if (qualityHoldEnabled || qualityBodyEnabled) && qualityAccountAttempts >= holdCfg.MaxAttempts {
 			break
 		}
 		var lease *accountLease
@@ -1314,7 +1319,7 @@ attemptLoop:
 			lastFailure = newCredentialUpstreamFailure(err, lease.Credential.ID, lease.Credential.Name)
 			continue
 		}
-		if qualityHoldEnabled {
+		if qualityHoldEnabled || qualityBodyEnabled {
 			qualityAccountAttempts++
 		}
 		response, err := forwardResponse(lease, credential, lease.Billing)

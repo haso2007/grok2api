@@ -98,32 +98,38 @@ func inspectQualityBody(body []byte, operation audit.Operation, minOutputTokens 
 		var response struct {
 			ID     string `json:"id"`
 			Output []struct {
-				Type       string `json:"type"`
-				OutputText string `json:"output_text"`
-				Summary    []struct {
+				Type             string `json:"type"`
+				OutputText       string `json:"output_text"`
+				EncryptedContent string `json:"encrypted_content"`
+				Summary          []struct {
 					Text string `json:"text"`
 				} `json:"summary"`
 				Content json.RawMessage `json:"content"`
 			} `json:"output"`
-			Usage struct {
-				InputTokens         int64 `json:"input_tokens"`
-				OutputTokens        int64 `json:"output_tokens"`
-				TotalTokens         int64 `json:"total_tokens"`
-				OutputTokensDetails struct {
-					ReasoningTokens int64 `json:"reasoning_tokens"`
-				} `json:"output_tokens_details"`
-			} `json:"usage"`
+			Usage json.RawMessage `json:"usage"`
+		}
+		var usage struct {
+			InputTokens         int64 `json:"input_tokens"`
+			OutputTokens        int64 `json:"output_tokens"`
+			TotalTokens         int64 `json:"total_tokens"`
+			OutputTokensDetails struct {
+				ReasoningTokens int64 `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
 		}
 		if json.Unmarshal(body, &response) == nil {
 			result.responseID = response.ID
+			_ = json.Unmarshal(response.Usage, &usage)
 			result.usage = Usage{
-				Reported:    response.Usage.InputTokens != 0 || response.Usage.OutputTokens != 0 || response.Usage.TotalTokens != 0,
-				InputTokens: response.Usage.InputTokens, OutputTokens: response.Usage.OutputTokens,
-				TotalTokens: response.Usage.TotalTokens, ReasoningTokens: response.Usage.OutputTokensDetails.ReasoningTokens,
+				Reported:    len(response.Usage) > 0 && !bytes.Equal(bytes.TrimSpace(response.Usage), []byte("null")),
+				InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
+				TotalTokens: usage.TotalTokens, ReasoningTokens: usage.OutputTokensDetails.ReasoningTokens,
 			}
 			visibleTokens := int64(0)
 			for _, item := range response.Output {
 				if item.Type == "reasoning" {
+					if encrypted := len(strings.TrimSpace(item.EncryptedContent)); encrypted > result.signals.EncryptedBytes {
+						result.signals.EncryptedBytes = encrypted
+					}
 					for _, summary := range item.Summary {
 						if strings.TrimSpace(summary.Text) != "" {
 							result.signals.HasThinking = true
@@ -153,14 +159,30 @@ func inspectQualityBody(body []byte, operation audit.Operation, minOutputTokens 
 	}
 	result.signals.OutputTokens = result.usage.OutputTokens
 	result.signals.ReasoningTokens = result.usage.ReasoningTokens
-	if result.signals.HasThinking {
+	if result.signals.ToolOutput || result.signals.HasReasoningDelta {
 		result.verdict = QualityDeliver
-	} else if result.signals.ToolOutput || result.signals.VisibleTokens >= minOutputTokens {
+	} else if qualityBodyHasNoReasoningEvidence(result.signals, result.usage, operation) {
+		result.verdict = QualityDeliver
+	} else if result.signals.VisibleTokens >= minOutputTokens {
 		result.verdict = QualityWithhold
 	} else {
 		result.verdict = QualityDeliver
 	}
 	return result
+}
+
+func qualityBodyHasNoReasoningEvidence(signals QualityStreamSignals, usage Usage, operation audit.Operation) bool {
+	if signals.HasReasoningDelta {
+		return false
+	}
+	switch operation {
+	case audit.OperationResponses:
+		return signals.EncryptedBytes == 0 && usage.Reported && usage.ReasoningTokens == 0
+	case audit.OperationChat:
+		return usage.ReasoningTokens == 0
+	default:
+		return false
+	}
 }
 
 func qualityTextFromRaw(raw json.RawMessage) string {

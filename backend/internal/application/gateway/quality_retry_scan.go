@@ -161,6 +161,7 @@ func (s *qualityScanState) signals() QualityStreamSignals {
 		flushMS = time.Since(s.firstVisibleAt).Milliseconds()
 	}
 	return QualityStreamSignals{
+		Protocol:          s.protocol,
 		HasThinking:       hasThinking,
 		HasReasoningDelta: s.hasThinking,
 		ToolOutput:        s.toolOutput,
@@ -586,7 +587,7 @@ func finishQualityPeekDetailed(held *bytes.Buffer, pump *qualityReadPump, state 
 	signals := state.signals()
 	if !signals.HasThinking && signals.ReasoningTokens <= 0 && signals.OutputTokens <= 0 && signals.VisibleTokens <= 0 {
 		if state.toolOutput {
-			return newPrefixReplay(held, pump), ClassifyQualityHold(signals, cfg.MinOutputTokens), state.usage, state.responseID, signals, nil
+			return newPrefixReplay(held, pump), QualityDeliver, state.usage, state.responseID, signals, nil
 		}
 		if state.semanticOutput {
 			return newPrefixReplay(held, pump), QualityDeliver, state.usage, state.responseID, signals, nil

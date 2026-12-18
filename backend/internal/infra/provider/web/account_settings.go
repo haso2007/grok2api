@@ -85,14 +85,15 @@ func (a *Adapter) SetBirthDate(ctx context.Context, credential account.Credentia
 		accountBaseURL = officialAccountsBaseURL
 	}
 	err := a.runWebAccountSetting(ctx, credential, webAccountSettingRequest{
-		endpoint:    accountBaseURL + "/auth_mgmt.AuthManagement/SetBirthDate",
-		body:        encodeGRPCBirthDate(birthDate),
-		contentType: "application/grpc-web+proto",
-		origin:      accountBaseURL,
-		referer:     accountBaseURL + "/",
-		grpcWeb:     true,
-		connectES:   true,
-		withoutCF:   true,
+		endpoint:          accountBaseURL + "/auth_mgmt.AuthManagement/SetBirthDate",
+		body:              encodeGRPCBirthDate(birthDate),
+		contentType:       "application/grpc-web+proto",
+		origin:            accountBaseURL,
+		referer:           accountBaseURL + "/",
+		grpcWeb:           true,
+		connectES:         true,
+		withoutCF:         true,
+		requireGRPCStatus: true,
 	})
 	var upstreamErr *webAccountSettingError
 	if errors.As(err, &upstreamErr) && upstreamErr.birthDateAlreadySet {
@@ -134,16 +135,17 @@ func (a *Adapter) EnableNSFW(ctx context.Context, credential account.Credential)
 }
 
 type webAccountSettingRequest struct {
-	endpoint    string
-	body        []byte
-	contentType string
-	origin      string
-	referer     string
-	grpcWeb     bool
-	connectES   bool
-	statsig     bool
-	clientHints bool
-	withoutCF   bool
+	endpoint          string
+	body              []byte
+	contentType       string
+	origin            string
+	referer           string
+	grpcWeb           bool
+	connectES         bool
+	requireGRPCStatus bool
+	statsig           bool
+	clientHints       bool
+	withoutCF         bool
 }
 
 func (a *Adapter) runWebAccountSetting(ctx context.Context, credential account.Credential, input webAccountSettingRequest) error {
@@ -226,7 +228,7 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 			return newWebAccountSettingError(response.StatusCode, body)
 		}
 		if input.grpcWeb {
-			if err := validateAccountSettingGRPCStatus(response, body); err != nil {
+			if err := validateAccountSettingGRPCStatus(response, body, input.requireGRPCStatus); err != nil {
 				return err
 			}
 		}
@@ -235,7 +237,7 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 	return fmt.Errorf("Grok Web Statsig 刷新后仍被拒绝")
 }
 
-func validateAccountSettingGRPCStatus(response *http.Response, body []byte) error {
+func validateAccountSettingGRPCStatus(response *http.Response, body []byte, requireGRPCStatus bool) error {
 	_, bodyMetadata, err := parseGRPCWebFrames(body)
 	if err != nil {
 		return fmt.Errorf("解析 Grok Web 账号设置响应: %w", err)
@@ -267,8 +269,12 @@ func validateAccountSettingGRPCStatus(response *http.Response, body []byte) erro
 		decodedMessages = append(decodedMessages, message)
 	}
 	grpcMessage := strings.Join(decodedMessages, " ")
+	hasGRPCStatus := false
 	for _, status := range statuses {
 		status = strings.TrimSpace(status)
+		if status != "" {
+			hasGRPCStatus = true
+		}
 		if status == "8" && strings.Contains(grpcMessage, webBirthDateLockedMarker) {
 			return &webAccountSettingError{
 				status:              response.StatusCode,
@@ -285,6 +291,9 @@ func validateAccountSettingGRPCStatus(response *http.Response, body []byte) erro
 			}
 			return fmt.Errorf("Grok Web 账号设置 gRPC 状态 %s", status)
 		}
+	}
+	if requireGRPCStatus && !hasGRPCStatus {
+		return fmt.Errorf("Grok Web 账号设置 gRPC 响应缺少 grpc-status")
 	}
 	return nil
 }

@@ -203,6 +203,9 @@ func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 			grpcStatus:  "13",
 			grpcMessage: "malformed%20payload",
 		},
+		{
+			name: "missing gRPC status",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -241,7 +244,7 @@ func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 				t.Fatalf("already set = %v, want %v; err = %v", got, test.alreadySet, err)
 			}
 			if !test.alreadySet && err == nil {
-				t.Fatal("expected non-zero gRPC status to fail")
+				t.Fatal("expected invalid gRPC response to fail")
 			}
 		})
 	}
@@ -278,11 +281,27 @@ func TestValidateAccountSettingGRPCStatusMapsUnauthenticated(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateAccountSettingGRPCStatus(test.response, test.body)
+			err := validateAccountSettingGRPCStatus(test.response, test.body, false)
 			if !errors.Is(err, provider.ErrUnauthorized) {
 				t.Fatalf("err = %v, want ErrUnauthorized", err)
 			}
 		})
+	}
+}
+
+func TestValidateAccountSettingGRPCStatusCanRequireStatus(t *testing.T) {
+	t.Parallel()
+	response := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Trailer:    make(http.Header),
+	}
+	if err := validateAccountSettingGRPCStatus(response, nil, false); err != nil {
+		t.Fatalf("optional gRPC status returned an error: %v", err)
+	}
+	err := validateAccountSettingGRPCStatus(response, nil, true)
+	if err == nil || !strings.Contains(err.Error(), "缺少 grpc-status") {
+		t.Fatalf("required gRPC status error = %v", err)
 	}
 }
 

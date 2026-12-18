@@ -247,6 +247,45 @@ func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 	}
 }
 
+func TestValidateAccountSettingGRPCStatusMapsUnauthenticated(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		response *http.Response
+		body     []byte
+	}{
+		{
+			name: "header",
+			response: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Grpc-Status": []string{"16"}},
+			},
+		},
+		{
+			name: "http trailer",
+			response: &http.Response{
+				StatusCode: http.StatusOK,
+				Trailer:    http.Header{"Grpc-Status": []string{"16"}},
+			},
+		},
+		{
+			name: "body trailer",
+			response: &http.Response{
+				StatusCode: http.StatusOK,
+			},
+			body: grpcWebTrailerFrame("16"),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateAccountSettingGRPCStatus(test.response, test.body)
+			if !errors.Is(err, provider.ErrUnauthorized) {
+				t.Fatalf("err = %v, want ErrUnauthorized", err)
+			}
+		})
+	}
+}
+
 func TestWebAccountSettingsRejectsBodyTrailerFailure(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

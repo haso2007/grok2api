@@ -250,6 +250,11 @@ func validateAccountSettingGRPCStatus(response *http.Response, body []byte) erro
 		response.Trailer.Get("grpc-message"),
 		bodyMetadata.message,
 	}
+	for _, status := range statuses {
+		if strings.TrimSpace(status) == "16" {
+			return provider.ErrUnauthorized
+		}
+	}
 	decodedMessages := make([]string, 0, len(messages))
 	for _, message := range messages {
 		message = strings.TrimSpace(message)

@@ -29,7 +29,8 @@ func TestWebAccountSettingsMatchCapturedProtocol(t *testing.T) {
 		t.Fatalf("NSFW frame = %x", enableNSFWBody)
 	}
 	var accountTermsSeen, productTermsSeen, birthSeen, nsfwSeen atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		switch request.URL.Path {
 		case "/auth_mgmt.AuthManagement/SetTosAcceptedVersion":
@@ -55,14 +56,21 @@ func TestWebAccountSettingsMatchCapturedProtocol(t *testing.T) {
 			if request.Header.Get("Cookie") != "sso=test-sso; sso-rw=test-sso; cf_clearance=clear" || request.Header.Get("Sec-Ch-Ua") == "" {
 				t.Errorf("product terms browser identity = %#v", request.Header)
 			}
-		case "/rest/auth/set-birth-date":
+		case "/auth_mgmt.AuthManagement/SetBirthDate":
 			birthSeen.Store(true)
-			var payload map[string]string
-			if json.Unmarshal(body, &payload) != nil || payload["birthDate"] != "2000-01-02T16:00:00.000Z" {
-				t.Errorf("birth payload = %s", body)
+			expectedBirth, _ := hex.DecodeString("00000000080a06088082c4ee02")
+			if !bytes.Equal(body, expectedBirth) {
+				t.Errorf("birth payload = %x, want %x", body, expectedBirth)
 			}
-			if request.Header.Get("x-statsig-id") == "" || request.Header.Get("Cookie") != "sso=test-sso; sso-rw=test-sso; cf_clearance=clear" {
+			if request.Header.Get("Content-Type") != "application/grpc-web+proto" ||
+				request.Header.Get("x-grpc-web") != "1" ||
+				request.Header.Get("x-user-agent") != "connect-es/2.1.1" ||
+				request.Header.Get("Origin") != server.URL ||
+				request.Header.Get("Referer") != server.URL+"/" {
 				t.Errorf("birth headers = %#v", request.Header)
+			}
+			if request.Header.Get("Cookie") != "sso=test-sso; sso-rw=test-sso" {
+				t.Errorf("birth cookie = %q", request.Header.Get("Cookie"))
 			}
 		case "/auth_mgmt.AuthManagement/UpdateUserFeatureControls":
 			nsfwSeen.Store(true)
@@ -74,6 +82,9 @@ func TestWebAccountSettingsMatchCapturedProtocol(t *testing.T) {
 			return
 		}
 		writer.WriteHeader(http.StatusOK)
+		if request.URL.Path == "/auth_mgmt.AuthManagement/SetBirthDate" {
+			_, _ = writer.Write(grpcWebTrailerFrame("0"))
+		}
 	}))
 	t.Cleanup(server.Close)
 
@@ -94,7 +105,7 @@ func TestWebAccountSettingsMatchCapturedProtocol(t *testing.T) {
 	if err := adapter.AcceptTerms(context.Background(), credential); err != nil {
 		t.Fatal(err)
 	}
-	if err := adapter.SetBirthDate(context.Background(), credential, time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := adapter.SetBirthDate(context.Background(), credential, time.Date(1994, 5, 11, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if err := adapter.EnableNSFW(context.Background(), credential); err != nil {
@@ -162,25 +173,56 @@ func TestAcceptTermsRequiresBothUpstreamSteps(t *testing.T) {
 func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		body       string
-		alreadySet bool
+		name           string
+		grpcStatus     string
+		grpcMessage    string
+		trailerStatus  string
+		trailerMessage string
+		body           []byte
+		alreadySet     bool
 	}{
 		{
-			name:       "birth date locked",
-			body:       `{"code":8,"message":"Birth date is locked once set. Contact support if you need to update it. [WKE=account:birth-date-change-limit-reached]","details":[]}`,
+			name:        "locked header",
+			grpcStatus:  "8",
+			grpcMessage: "Birth%20date%20is%20locked%20once%20set.%20[WKE=account:birth-date-change-limit-reached]",
+			alreadySet:  true,
+		},
+		{
+			name:       "locked body trailer",
+			body:       grpcWebTrailerFrameWithMessage("8", "Birth%20date%20is%20locked.%20[WKE=account:birth-date-change-limit-reached]"),
 			alreadySet: true,
 		},
 		{
-			name: "ordinary rate limit",
-			body: `{"code":8,"message":"Too many requests","details":[]}`,
+			name:           "locked http trailer",
+			trailerStatus:  "8",
+			trailerMessage: "Birth%20date%20is%20locked.%20[WKE=account:birth-date-change-limit-reached]",
+			alreadySet:     true,
+		},
+		{
+			name:        "other status",
+			grpcStatus:  "13",
+			grpcMessage: "malformed%20payload",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-				writer.WriteHeader(http.StatusTooManyRequests)
-				_, _ = writer.Write([]byte(test.body))
+				if test.grpcStatus != "" {
+					writer.Header().Set("grpc-status", test.grpcStatus)
+				}
+				if test.grpcMessage != "" {
+					writer.Header().Set("grpc-message", test.grpcMessage)
+				}
+				if test.trailerStatus != "" {
+					writer.Header().Add("Trailer", "grpc-status")
+					writer.Header().Add("Trailer", "grpc-message")
+				}
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write(test.body)
+				if test.trailerStatus != "" {
+					writer.Header().Set("grpc-status", test.trailerStatus)
+					writer.Header().Set("grpc-message", test.trailerMessage)
+				}
 			}))
 			t.Cleanup(server.Close)
 			cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -190,6 +232,7 @@ func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 			encryptedToken, _ := cipher.Encrypt("test-sso")
 			statsig := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{'s'}, 70))
 			adapter := NewAdapter(Config{BaseURL: server.URL, StatsigMode: "manual", StatsigManualValue: statsig}, infraegress.NewManager(egressRepositoryStub{}, cipher), cipher, nil, nil)
+			adapter.accountsBaseURL = server.URL
 
 			err = adapter.SetBirthDate(context.Background(), account.Credential{
 				ID: 4, Provider: account.ProviderWeb, AuthType: account.AuthTypeSSO, EncryptedAccessToken: encryptedToken,
@@ -197,11 +240,8 @@ func TestWebAccountBirthDateMapsOnlyAlreadySetResponse(t *testing.T) {
 			if got := errors.Is(err, provider.ErrBirthDateAlreadySet); got != test.alreadySet {
 				t.Fatalf("already set = %v, want %v; err = %v", got, test.alreadySet, err)
 			}
-			if !test.alreadySet {
-				status, ok := provider.ErrorHTTPStatus(err)
-				if !ok || status != http.StatusTooManyRequests {
-					t.Fatalf("status = %d, ok = %v; err = %v", status, ok, err)
-				}
+			if !test.alreadySet && err == nil {
+				t.Fatal("expected non-zero gRPC status to fail")
 			}
 		})
 	}
@@ -231,7 +271,14 @@ func TestWebAccountSettingsRejectsBodyTrailerFailure(t *testing.T) {
 }
 
 func grpcWebTrailerFrame(status string) []byte {
+	return grpcWebTrailerFrameWithMessage(status, "")
+}
+
+func grpcWebTrailerFrameWithMessage(status, message string) []byte {
 	payload := []byte("grpc-status: " + status + "\r\n")
+	if message != "" {
+		payload = append(payload, []byte("grpc-message: "+message+"\r\n")...)
+	}
 	frame := make([]byte, 5+len(payload))
 	frame[0] = 0x80
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))

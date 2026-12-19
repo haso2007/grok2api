@@ -241,6 +241,8 @@ type Service struct {
 	qualityRecoveryWarned       bool
 	qualityVerifiedMu           sync.Mutex
 	qualityVerifiedAt           map[uint64]time.Time
+	qualitySessionZeroMu        sync.Mutex
+	qualitySessionZero          map[string]qualitySessionZeroReasoningState
 	qualitySwitchProbeGroup     singleflight.Group
 }
 
@@ -281,7 +283,7 @@ func NewService(models routeResolver, audits auditRecorder, accounts *accountapp
 		selector: selector, responses: responses, logger: slog.Default(),
 		rateLimits: make(map[string]teamModelRateLimit), rateLimitTeams: make(map[uint64]teamRateLimitObservation),
 		modelSyncing: make(map[uint64]struct{}), qualityRecoveryState: make(map[uint64]qualityRecoveryState),
-		qualityVerifiedAt: make(map[uint64]time.Time),
+		qualityVerifiedAt: make(map[uint64]time.Time), qualitySessionZero: make(map[string]qualitySessionZeroReasoningState),
 	}
 	service.UpdateMaxAttempts(maxAttempts)
 	return service
@@ -1057,6 +1059,15 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		}
 	}
 	excluded := make(map[uint64]bool)
+	zeroReasoningAvoidAccountID := uint64(0)
+	if route.Provider == accountdomain.ProviderBuild && ownership == nil && input.ForcedAccountID == 0 &&
+		input.ForcedEgressNodeID == 0 && !input.qualityRecoveryProbe && affinityKey != "" {
+		if accountID, ok := s.qualitySessionZeroReasoningAvoid(affinityKey, time.Now().UTC()); ok {
+			zeroReasoningAvoidAccountID = accountID
+			excluded[accountID] = true
+		}
+	}
+	zeroReasoningAvoidFallbackUsed := false
 	probeErrors := 0
 	probeErrorLimit := holdCfg.MaxAttempts
 	if probeErrorLimit <= 0 {
@@ -1171,6 +1182,25 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 					}); err != nil {
 						s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
 					}
+				}
+				if successful && qualitySessionZeroReasoningTrackingEligible(
+					input, operation, record.Operation, route.Provider, ownership != nil, affinityKey,
+				) && record.OutputTokens > 0 {
+					if consecutive, newlyAvoided := s.recordQualitySessionZeroReasoning(
+						affinityKey, accountID, record.OutputTokens, record.ReasoningTokens, now,
+					); newlyAvoided {
+						s.logger.Info(
+							"quality_session_zero_reasoning_switch",
+							"request_id", input.RequestID,
+							"account_id", accountID,
+							"affinity_key", qualitySessionAffinityLogKey(affinityKey),
+							"consecutive", consecutive,
+						)
+						s.clearQualityVerified(accountID)
+					}
+				}
+				if successful && zeroReasoningAvoidAccountID != 0 && accountID != zeroReasoningAvoidAccountID {
+					s.clearQualitySessionZeroReasoningAvoid(affinityKey, zeroReasoningAvoidAccountID)
 				}
 				if supportsStoredResponses && operation == audit.OperationResponses && responseID != "" && successful {
 					err := budget.run("response_ownership", finalizationOwnershipBudget, func(stageCtx context.Context) error {
@@ -1290,6 +1320,21 @@ attemptLoop:
 		}
 		timing.markSelection(time.Since(selectionStarted))
 		if err != nil {
+			if !zeroReasoningAvoidFallbackUsed && zeroReasoningAvoidAccountID != 0 && excluded[zeroReasoningAvoidAccountID] {
+				delete(excluded, zeroReasoningAvoidAccountID)
+				zeroReasoningAvoidFallbackUsed = true
+				if selection != nil {
+					selection.RetryAccount(zeroReasoningAvoidAccountID)
+				}
+				s.logger.Debug(
+					"quality_session_zero_reasoning_fail_open",
+					"request_id", input.RequestID,
+					"account_id", zeroReasoningAvoidAccountID,
+					"reason", "no_other_account",
+				)
+				attempt--
+				continue attemptLoop
+			}
 			if !probeErrorFallbackUsed && ownership == nil && input.ForcedAccountID == 0 {
 				for index := len(probeErrorAccountOrder) - 1; index >= 0; index-- {
 					accountID := probeErrorAccountOrder[index]

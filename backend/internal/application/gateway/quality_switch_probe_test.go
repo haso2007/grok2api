@@ -680,3 +680,240 @@ func qualitySwitchResponse(statusCode int, body string) *provider.Response {
 func isQualitySwitchProbeRequest(request provider.ResponseResourceRequest) bool {
 	return strings.Contains(string(request.Body), qualityProbeInput)
 }
+
+func TestCreateResponseSwitchesSessionAfterConsecutiveZeroReasoning(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	var realAccounts []uint64
+	var probeAccounts []uint64
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			probeAccounts = append(probeAccounts, request.Credential.ID)
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		realAccounts = append(realAccounts, request.Credential.ID)
+		return qualitySwitchResponse(http.StatusOK, "session response"), nil
+	}
+
+	for turn, reasoningTokens := range []int64{0, 0, 1} {
+		input := qualitySwitchMultiTurnInput(env, "zero-reasoning-turn")
+		input.PromptCacheKey = "zero-reasoning-session"
+		if err := runQualitySessionZeroReasoningRequest(t, env, input, reasoningTokens, ""); err != nil {
+			t.Fatalf("turn %d: %v", turn+1, err)
+		}
+	}
+	if len(realAccounts) != 3 || realAccounts[0] != accountA.ID || realAccounts[1] != accountA.ID || realAccounts[2] != accountB.ID {
+		t.Fatalf("real request accounts = %v; want A, A, B", realAccounts)
+	}
+	if len(probeAccounts) != 2 || probeAccounts[0] != accountA.ID || probeAccounts[1] != accountB.ID {
+		t.Fatalf("probe accounts = %v; want A then B", probeAccounts)
+	}
+	storedA, err := env.accounts.Get(context.Background(), accountA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedA.LastError != "" || storedA.CooldownUntil != nil {
+		t.Fatalf("zero-reasoning switch changed account A health: %#v", storedA)
+	}
+	identity := resolveBuildSessionIdentity(env.key.ID, accountdomain.ProviderBuild, "grok-4.7", "zero-reasoning-session", "", []byte(qualitySwitchMultiTurnBody))
+	boundID, ok, err := env.service.selector.sticky.Get(context.Background(), stickySessionKey(identity.affinityKey), time.Now().UTC())
+	if err != nil || !ok || boundID != accountB.ID {
+		t.Fatalf("sticky binding = %d, ok=%t, err=%v; want account B %d", boundID, ok, err, accountB.ID)
+	}
+}
+
+func TestCreateResponseNonZeroReasoningResetsSessionZeroCount(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	var realAccounts []uint64
+	var probeAccounts []uint64
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			probeAccounts = append(probeAccounts, request.Credential.ID)
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		realAccounts = append(realAccounts, request.Credential.ID)
+		return qualitySwitchResponse(http.StatusOK, "session response"), nil
+	}
+	for turn, reasoningTokens := range []int64{0, 1, 0} {
+		input := qualitySwitchMultiTurnInput(env, "zero-reasoning-reset")
+		input.PromptCacheKey = "zero-reasoning-reset-session"
+		if err := runQualitySessionZeroReasoningRequest(t, env, input, reasoningTokens, ""); err != nil {
+			t.Fatalf("turn %d: %v", turn+1, err)
+		}
+	}
+	if len(realAccounts) != 3 || realAccounts[0] != accountA.ID || realAccounts[1] != accountA.ID || realAccounts[2] != accountA.ID {
+		t.Fatalf("real request accounts = %v; want A for all turns (B=%d)", realAccounts, accountB.ID)
+	}
+	if len(probeAccounts) != 1 || probeAccounts[0] != accountA.ID {
+		t.Fatalf("probe accounts = %v; want only initial probe on A", probeAccounts)
+	}
+	identity := resolveBuildSessionIdentity(env.key.ID, accountdomain.ProviderBuild, "grok-4.7", "zero-reasoning-reset-session", "", []byte(qualitySwitchMultiTurnBody))
+	state, ok := qualitySessionZeroReasoningStateSnapshot(env.service, identity.affinityKey)
+	if !ok {
+		t.Fatal("zero-reasoning state was not recorded")
+	}
+	if state.consecutiveZero != 1 || state.avoid {
+		t.Fatalf("zero-reasoning state = %#v; want count 1 without avoidance", state)
+	}
+}
+
+func TestCreateResponseLowOrDisabledReasoningDoesNotSwitchSession(t *testing.T) {
+	tests := []struct {
+		name   string
+		effort string
+	}{
+		{name: "low", effort: `"low"`},
+		{name: "disabled", effort: `"none"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			env := newQualityRecoveryTestEnvironment(t, nil, 0)
+			accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+			configureQualitySwitchProbe(env, 2, true)
+			var realAccounts []uint64
+			env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+				if isQualitySwitchProbeRequest(request) {
+					return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+				}
+				realAccounts = append(realAccounts, request.Credential.ID)
+				return qualitySwitchResponse(http.StatusOK, "session response"), nil
+			}
+			body := strings.TrimSuffix(qualitySwitchMultiTurnBody, "}") +
+				`,"reasoning":{"effort":` + test.effort + `}}`
+			for turn := 0; turn < 3; turn++ {
+				input := qualitySwitchMultiTurnInput(env, "zero-reasoning-"+test.name)
+				input.Body = []byte(body)
+				input.PromptCacheKey = "zero-reasoning-" + test.name + "-session"
+				if err := runQualitySessionZeroReasoningRequest(t, env, input, 0, ""); err != nil {
+					t.Fatalf("turn %d: %v", turn+1, err)
+				}
+			}
+			if len(realAccounts) != 3 || realAccounts[0] != accountA.ID || realAccounts[1] != accountA.ID || realAccounts[2] != accountA.ID {
+				t.Fatalf("real request accounts = %v; want A for all turns (B=%d)", realAccounts, accountB.ID)
+			}
+			identity := resolveBuildSessionIdentity(env.key.ID, accountdomain.ProviderBuild, "grok-4.7", "zero-reasoning-"+test.name+"-session", "", []byte(body))
+			if state, ok := qualitySessionZeroReasoningStateSnapshot(env.service, identity.affinityKey); ok {
+				t.Fatalf("reasoning effort %s unexpectedly updated session tracker: %#v", test.name, state)
+			}
+		})
+	}
+}
+
+func TestCreateResponseFirstTurnDoesNotUpdateSessionZeroReasoning(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	makeQualitySwitchAccountHealthy(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			t.Fatal("first-turn request unexpectedly received a switch probe")
+		}
+		return qualitySwitchResponse(http.StatusOK, "first turn"), nil
+	}
+	input := Input{
+		RequestID: "zero-reasoning-first-turn", ClientKey: env.key, PublicModel: "grok-4.7",
+		Body: []byte(`{"model":"grok-4.7","input":"first turn"}`), PromptCacheKey: "zero-reasoning-first-turn-session",
+	}
+	if err := runQualitySessionZeroReasoningRequest(t, env, input, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	env.service.qualitySessionZeroMu.Lock()
+	trackedSessions := len(env.service.qualitySessionZero)
+	env.service.qualitySessionZeroMu.Unlock()
+	if trackedSessions != 0 {
+		t.Fatalf("first turn updated %d session tracker entries", trackedSessions)
+	}
+}
+
+func TestCreateResponseAvoidedOnlyAccountFailsOpen(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA := makeQualitySwitchAccountHealthy(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	env.service.UpdateMaxAttempts(1)
+	var realAccounts []uint64
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		realAccounts = append(realAccounts, request.Credential.ID)
+		return qualitySwitchResponse(http.StatusOK, "single account response"), nil
+	}
+	for turn := 0; turn < 3; turn++ {
+		input := qualitySwitchMultiTurnInput(env, "zero-reasoning-single-account")
+		input.PromptCacheKey = "zero-reasoning-single-account-session"
+		if err := runQualitySessionZeroReasoningRequest(t, env, input, 0, ""); err != nil {
+			t.Fatalf("turn %d: %v", turn+1, err)
+		}
+	}
+	if len(realAccounts) != 3 || realAccounts[0] != accountA.ID || realAccounts[1] != accountA.ID || realAccounts[2] != accountA.ID {
+		t.Fatalf("real request accounts = %v; want A for all turns", realAccounts)
+	}
+	identity := resolveBuildSessionIdentity(env.key.ID, accountdomain.ProviderBuild, "grok-4.7", "zero-reasoning-single-account-session", "", []byte(qualitySwitchMultiTurnBody))
+	if id, ok := env.service.qualitySessionZeroReasoningAvoid(identity.affinityKey, time.Now().UTC()); !ok || id != accountA.ID {
+		t.Fatalf("single-account fallback did not retain A as avoided: id=%d ok=%t", id, ok)
+	}
+}
+
+func TestCreateResponsePreviousResponseOwnershipDoesNotUpdateSessionZeroReasoning(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	makeQualitySwitchAccountHealthy(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			t.Fatal("pinned previous_response_id request unexpectedly received a switch probe")
+		}
+		return qualitySwitchResponse(http.StatusOK, "owned response"), nil
+	}
+	root := Input{
+		RequestID: "zero-reasoning-ownership-root", ClientKey: env.key, PublicModel: "grok-4.7",
+		Body: []byte(`{"model":"grok-4.7","input":"root turn"}`), PromptCacheKey: "zero-reasoning-owned-session",
+	}
+	if err := runQualitySessionZeroReasoningRequest(t, env, root, 0, "zero-reasoning-root-response"); err != nil {
+		t.Fatal(err)
+	}
+	chain := Input{
+		RequestID: "zero-reasoning-ownership-chain", ClientKey: env.key, PublicModel: "grok-4.7",
+		PreviousResponseID: "zero-reasoning-root-response",
+		PromptCacheKey:     "zero-reasoning-owned-session",
+		Body:               []byte(`{"model":"grok-4.7","previous_response_id":"zero-reasoning-root-response","input":[{"type":"function_call_output","call_id":"call-1","output":"done"}]}`),
+	}
+	if err := runQualitySessionZeroReasoningRequest(t, env, chain, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	env.service.qualitySessionZeroMu.Lock()
+	trackedSessions := len(env.service.qualitySessionZero)
+	env.service.qualitySessionZeroMu.Unlock()
+	if trackedSessions != 0 {
+		t.Fatalf("previous_response_id ownership updated %d session tracker entries", trackedSessions)
+	}
+}
+
+func runQualitySessionZeroReasoningRequest(
+	t *testing.T,
+	env qualityRecoveryTestEnvironment,
+	input Input,
+	reasoningTokens int64,
+	responseID string,
+) error {
+	t.Helper()
+	result, err := env.service.CreateResponse(context.Background(), input)
+	if err != nil {
+		return err
+	}
+	result.Finalize(Usage{Reported: true, OutputTokens: 100, ReasoningTokens: reasoningTokens}, responseID, "")
+	_, readErr := io.Copy(io.Discard, result.Body)
+	_ = result.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	return nil
+}
+
+func qualitySessionZeroReasoningStateSnapshot(service *Service, affinityKey string) (qualitySessionZeroReasoningState, bool) {
+	service.qualitySessionZeroMu.Lock()
+	defer service.qualitySessionZeroMu.Unlock()
+	state, ok := service.qualitySessionZero[affinityKey]
+	return state, ok
+}

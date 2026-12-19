@@ -52,7 +52,7 @@ func (r *DashboardRepository) Snapshot(ctx context.Context, window repository.Da
 		requestAuditQuery := func() *gorm.DB {
 			query := tx.Model(&requestAuditModel{})
 			if len(window.ExcludeClientKeyIDs) > 0 {
-				query = query.Where("client_key_id NOT IN ?", window.ExcludeClientKeyIDs)
+				query = query.Where("(client_key_id IS NULL OR client_key_id NOT IN ?)", window.ExcludeClientKeyIDs)
 			}
 			return query
 		}

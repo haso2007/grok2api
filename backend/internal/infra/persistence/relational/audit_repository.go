@@ -693,7 +693,7 @@ func (r *AuditRepository) Summarize(ctx context.Context, input repository.AuditS
 			Where("client_key_id IN ?", input.ExcludeClientKeyIDs).Count(&qualityRecoveryExcluded).Error; err != nil {
 			return audit.Summary{}, err
 		}
-		query = query.Where("client_key_id NOT IN ?", input.ExcludeClientKeyIDs)
+		query = query.Where("(client_key_id IS NULL OR client_key_id NOT IN ?)", input.ExcludeClientKeyIDs)
 	}
 	if err := query.Select(`
 		COUNT(*) AS requests,

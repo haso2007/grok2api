@@ -1057,6 +1057,15 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		}
 	}
 	excluded := make(map[uint64]bool)
+	probeErrors := 0
+	probeErrorLimit := holdCfg.MaxAttempts
+	if probeErrorLimit <= 0 {
+		probeErrorLimit = 1
+	}
+	probeErrorSkippedAccounts := make(map[uint64]bool)
+	probeErrorAccountOrder := make([]uint64, 0)
+	probeErrorFailOpenAccounts := make(map[uint64]bool)
+	probeErrorFallbackUsed := false
 	failureFingerprints := make(map[string]int)
 	authRecoveryAttempted := make(map[uint64]bool)
 	// Count accounts that actually reached the upstream. Credential-only skips
@@ -1281,6 +1290,30 @@ attemptLoop:
 		}
 		timing.markSelection(time.Since(selectionStarted))
 		if err != nil {
+			if !probeErrorFallbackUsed && ownership == nil && input.ForcedAccountID == 0 {
+				for index := len(probeErrorAccountOrder) - 1; index >= 0; index-- {
+					accountID := probeErrorAccountOrder[index]
+					if !probeErrorSkippedAccounts[accountID] {
+						continue
+					}
+					delete(excluded, accountID)
+					delete(probeErrorSkippedAccounts, accountID)
+					probeErrorFailOpenAccounts[accountID] = true
+					probeErrorFallbackUsed = true
+					if selection != nil {
+						selection.RetryAccount(accountID)
+					}
+					s.logger.Warn(
+						"quality_switch_probe_error_fail_open",
+						"request_id", input.RequestID,
+						"account_id", accountID,
+						"probe_errors", probeErrors,
+						"reason", "no_other_account",
+					)
+					attempt--
+					continue attemptLoop
+				}
+			}
 			if lastFailure == nil {
 				lastErr = err
 			}
@@ -1337,8 +1370,8 @@ attemptLoop:
 		if qualityHoldEnabled || qualityBodyEnabled {
 			qualityAccountAttempts++
 		}
-		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
-			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
+		if qualitySwitchProbeActive && !probeErrorFailOpenAccounts[credential.ID] && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
+			probeResult, _, probeErr := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
 			switch probeResult {
 			case qualitySwitchProbePass:
 				s.markQualityVerified(credential.ID, time.Now().UTC())
@@ -1358,6 +1391,44 @@ attemptLoop:
 					continue attemptLoop
 				}
 			case qualitySwitchProbeError:
+				probeErr = firstError(probeErr, errors.New("质量切换探测失败"))
+				if ctx.Err() != nil || physicalCallCtx.Err() != nil {
+					lease.Release()
+					lastErr = firstError(ctx.Err(), physicalCallCtx.Err(), probeErr)
+					lastFailure = &UpstreamFailure{
+						HTTPStatus: 499, Code: "request_canceled", PublicMessage: "请求已取消",
+						AccountID: credential.ID, AccountName: credential.Name, Cause: lastErr,
+					}
+					break attemptLoop
+				}
+				probeErrors++
+				lastErr = probeErr
+				lastFailure = newTransportUpstreamFailure(probeErr, credential.ID, credential.Name)
+				lastFailure.HTTPStatus = http.StatusServiceUnavailable
+				if probeErrors >= probeErrorLimit {
+					s.logger.Warn(
+						"quality_switch_probe_error_fail_open",
+						"request_id", input.RequestID,
+						"account_id", credential.ID,
+						"probe_errors", probeErrors,
+						"error", probeErr.Error(),
+					)
+				} else {
+					lease.Release()
+					excluded[credential.ID] = true
+					if !probeErrorSkippedAccounts[credential.ID] {
+						probeErrorSkippedAccounts[credential.ID] = true
+						probeErrorAccountOrder = append(probeErrorAccountOrder, credential.ID)
+					}
+					s.logger.Info(
+						"quality_switch_probe_skip",
+						"request_id", input.RequestID,
+						"account_id", credential.ID,
+						"error", probeErr.Error(),
+					)
+					attempt--
+					continue attemptLoop
+				}
 			}
 		}
 		response, err := forwardResponse(lease, credential, lease.Billing)

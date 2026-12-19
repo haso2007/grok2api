@@ -311,11 +311,20 @@ func TestCreateResponseSwitchProbePassesDoNotConsumeQualityAttemptBudget(t *test
 
 func TestCreateResponseProbeErrorForwardsRealRequestWithoutPenalty(t *testing.T) {
 	env := newQualityRecoveryTestEnvironment(t, nil, 0)
-	accountA := makeQualitySwitchAccountHealthy(t, env)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
 	configureQualitySwitchProbe(env, 2, true)
 	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
 		if isQualitySwitchProbeRequest(request) {
-			return nil, errors.New("probe transport failed")
+			if request.Credential.ID == accountA.ID {
+				return nil, errors.New("probe transport failed")
+			}
+			if request.Credential.ID != accountB.ID {
+				t.Fatalf("probe ran on account %d, want A or B", request.Credential.ID)
+			}
+			return qualitySwitchProbeResponse(`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}` + "\n\n"), nil
+		}
+		if request.Credential.ID != accountB.ID {
+			t.Fatalf("real request ran on account %d, want B", request.Credential.ID)
 		}
 		return qualitySwitchResponse(http.StatusOK, "real response after probe error"), nil
 	}
@@ -328,10 +337,12 @@ func TestCreateResponseProbeErrorForwardsRealRequestWithoutPenalty(t *testing.T)
 		t.Fatal(err)
 	}
 	_ = result.Body.Close()
-	if string(body) != "real response after probe error" || len(env.adapter.requests) != 2 ||
-		env.adapter.requests[0].Credential.ID != accountA.ID || env.adapter.requests[1].Credential.ID != accountA.ID ||
-		!isQualitySwitchProbeRequest(env.adapter.requests[0]) || isQualitySwitchProbeRequest(env.adapter.requests[1]) {
-		t.Fatalf("body=%q calls=%#v; want failed probe then real request on A", body, env.adapter.requests)
+	if string(body) != "real response after probe error" || len(env.adapter.requests) != 3 ||
+		env.adapter.requests[0].Credential.ID != accountA.ID || env.adapter.requests[1].Credential.ID != accountB.ID ||
+		env.adapter.requests[2].Credential.ID != accountB.ID ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[0]) || !isQualitySwitchProbeRequest(env.adapter.requests[1]) ||
+		isQualitySwitchProbeRequest(env.adapter.requests[2]) {
+		t.Fatalf("body=%q calls=%#v; want failed probe on A, passing probe on B, then real request on B", body, env.adapter.requests)
 	}
 	stored, err := env.accounts.Get(context.Background(), accountA.ID)
 	if err != nil {
@@ -339,6 +350,113 @@ func TestCreateResponseProbeErrorForwardsRealRequestWithoutPenalty(t *testing.T)
 	}
 	if stored.LastError != "" || stored.CooldownUntil != nil || env.service.qualityVerified(accountA.ID, time.Now().UTC(), time.Minute) {
 		t.Fatalf("probe error changed account health/cache: %#v", stored)
+	}
+}
+
+func TestCreateResponseSwitchProbeErrorFailsOpenWhenNoOtherAccount(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA := makeQualitySwitchAccountHealthy(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	env.service.UpdateMaxAttempts(1)
+	var logs strings.Builder
+	env.service.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			return nil, errors.New("probe transport failed")
+		}
+		if request.Credential.ID != accountA.ID {
+			t.Fatalf("real request ran on account %d, want A", request.Credential.ID)
+		}
+		return qualitySwitchResponse(http.StatusOK, "real response after fallback"), nil
+	}
+	result, err := env.service.CreateResponse(context.Background(), qualitySwitchMultiTurnInput(env, "switch-probe-error-fallback"))
+	if err != nil {
+		t.Fatalf("CreateResponse() error = %v", err)
+	}
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = result.Body.Close()
+	if string(body) != "real response after fallback" || len(env.adapter.requests) != 2 ||
+		env.adapter.requests[0].Credential.ID != accountA.ID || env.adapter.requests[1].Credential.ID != accountA.ID ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[0]) || isQualitySwitchProbeRequest(env.adapter.requests[1]) {
+		t.Fatalf("body=%q calls=%#v; want one failed probe and one fail-open request on A", body, env.adapter.requests)
+	}
+	if !strings.Contains(logs.String(), "quality_switch_probe_error_fail_open") {
+		t.Fatalf("no-account fail-open was not logged: %s", logs.String())
+	}
+	stored, err := env.accounts.Get(context.Background(), accountA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastError != "" || stored.CooldownUntil != nil {
+		t.Fatalf("probe error changed account health: %#v", stored)
+	}
+}
+
+func TestCreateResponseSwitchProbeErrorsFailOpenAtLimit(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, accountB := makeQualitySwitchProbeAccounts(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	var logs strings.Builder
+	env.service.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			return nil, errors.New("probe transport failed")
+		}
+		if request.Credential.ID != accountB.ID {
+			t.Fatalf("real request ran on account %d, want B", request.Credential.ID)
+		}
+		return qualitySwitchResponse(http.StatusOK, "real response after probe limit"), nil
+	}
+	result, err := env.service.CreateResponse(context.Background(), qualitySwitchMultiTurnInput(env, "switch-probe-error-limit"))
+	if err != nil {
+		t.Fatalf("CreateResponse() error = %v", err)
+	}
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = result.Body.Close()
+	if string(body) != "real response after probe limit" || len(env.adapter.requests) != 3 ||
+		env.adapter.requests[0].Credential.ID != accountA.ID ||
+		env.adapter.requests[1].Credential.ID != accountB.ID ||
+		env.adapter.requests[2].Credential.ID != accountB.ID ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[0]) ||
+		!isQualitySwitchProbeRequest(env.adapter.requests[1]) ||
+		isQualitySwitchProbeRequest(env.adapter.requests[2]) {
+		t.Fatalf("body=%q calls=%#v; want two failed probes then real request on B", body, env.adapter.requests)
+	}
+	if !strings.Contains(logs.String(), "quality_switch_probe_error_fail_open") {
+		t.Fatalf("probe-limit fail-open was not logged: %s", logs.String())
+	}
+}
+
+func TestCreateResponseSwitchProbeCancellationReturns499(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA := makeQualitySwitchAccountHealthy(t, env)
+	configureQualitySwitchProbe(env, 2, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.adapter.handler = func(probeCtx context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if !isQualitySwitchProbeRequest(request) {
+			t.Fatal("canceled probe unexpectedly forwarded the real request")
+		}
+		cancel()
+		return nil, probeCtx.Err()
+	}
+	result, err := env.service.CreateResponse(ctx, qualitySwitchMultiTurnInput(env, "switch-probe-canceled"))
+	if result != nil {
+		t.Fatal("CreateResponse() returned a result for canceled probe")
+	}
+	var failure *UpstreamFailure
+	if !errors.As(err, &failure) || failure.HTTPStatus != 499 || failure.Code != "request_canceled" {
+		t.Fatalf("CreateResponse() error = %v, want 499 request_canceled", err)
+	}
+	if len(env.adapter.requests) != 1 || !isQualitySwitchProbeRequest(env.adapter.requests[0]) ||
+		env.adapter.requests[0].Credential.ID != accountA.ID {
+		t.Fatalf("adapter requests = %#v; want only the canceled probe on A", env.adapter.requests)
 	}
 }
 

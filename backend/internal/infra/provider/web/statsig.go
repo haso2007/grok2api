@@ -25,12 +25,16 @@ import (
 const (
 	defaultStatsigSignerURL = "https://grok.wodf.de/sign"
 	statsigCacheTTL         = time.Hour
+	statsigMetaMissingTTL   = 30 * time.Minute
 	statsigCacheMaxEntries  = 4096
 	statsigMetaBodyLimit    = 4 << 20
 	statsigResponseLimit    = 4 << 10
 )
 
-var errStatsigMetaMissing = errors.New("Grok index 缺少 grok-site-verification")
+var (
+	errStatsigMetaMissing     = errors.New("Grok index 缺少 grok-site-verification")
+	errStatsigMetaUnavailable = fmt.Errorf("Statsig meta temporarily unavailable: %w", errStatsigMetaMissing)
+)
 
 type statsigCacheEntry struct {
 	value     string
@@ -54,6 +58,7 @@ type statsigSigner struct {
 	now              func() time.Time
 	mu               sync.Mutex
 	entries          map[string]statsigCacheEntry
+	metaMissingUntil time.Time
 	refreshes        singleflight.Group
 }
 
@@ -122,7 +127,7 @@ func (s *statsigSigner) Warm(ctx context.Context, baseURL, signerURL, token stri
 	if len(pending) == 0 {
 		return 0, nil
 	}
-	meta, err := s.fetchMeta(ctx, baseURL, token, lease)
+	meta, err := s.fetchMetaWithNegativeCache(ctx, baseURL, token, lease)
 	if err != nil {
 		return 0, err
 	}
@@ -139,7 +144,7 @@ func (s *statsigSigner) Warm(ctx context.Context, baseURL, signerURL, token stri
 }
 
 func (s *statsigSigner) freshSignature(ctx context.Context, baseURL, signerURL, token string, lease *infraegress.Lease, method, path string) (string, error) {
-	meta, err := s.fetchMeta(ctx, baseURL, token, lease)
+	meta, err := s.fetchMetaWithNegativeCache(ctx, baseURL, token, lease)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +153,7 @@ func (s *statsigSigner) freshSignature(ctx context.Context, baseURL, signerURL, 
 		return signature, nil
 	}
 
-	meta, refreshErr := s.fetchMeta(ctx, baseURL, token, lease)
+	meta, refreshErr := s.fetchMetaWithNegativeCache(ctx, baseURL, token, lease)
 	if refreshErr != nil {
 		return "", fmt.Errorf("刷新 Statsig metaContent: %w", refreshErr)
 	}
@@ -157,6 +162,24 @@ func (s *statsigSigner) freshSignature(ctx context.Context, baseURL, signerURL, 
 		return "", fmt.Errorf("Statsig 签名失败: %w", retryErr)
 	}
 	return signature, nil
+}
+
+func (s *statsigSigner) fetchMetaWithNegativeCache(ctx context.Context, baseURL, token string, lease *infraegress.Lease) (string, error) {
+	now := s.now().UTC()
+	s.mu.Lock()
+	unavailable := now.Before(s.metaMissingUntil)
+	s.mu.Unlock()
+	if unavailable {
+		return "", errStatsigMetaUnavailable
+	}
+
+	meta, err := s.fetchMeta(ctx, baseURL, token, lease)
+	if errors.Is(err, errStatsigMetaMissing) {
+		s.mu.Lock()
+		s.metaMissingUntil = s.now().UTC().Add(statsigMetaMissingTTL)
+		s.mu.Unlock()
+	}
+	return meta, err
 }
 
 func (s *statsigSigner) Invalidate(baseURL, signerURL, method, target string) {
@@ -172,6 +195,7 @@ func (s *statsigSigner) Invalidate(baseURL, signerURL, method, target string) {
 func (s *statsigSigner) Clear() {
 	s.mu.Lock()
 	clear(s.entries)
+	s.metaMissingUntil = time.Time{}
 	s.mu.Unlock()
 }
 
@@ -441,6 +465,10 @@ func (a *Adapter) applySignedStatsig(ctx context.Context, request *http.Request,
 		} else if source == "stale" {
 			a.log().Warn("web_statsig_refresh_failed_using_stale", "method", request.Method, "path", request.URL.EscapedPath())
 		}
+		return
+	}
+	if errors.Is(err, errStatsigMetaUnavailable) {
+		a.log().Debug("web_statsig_fetch_failed", "method", request.Method, "path", request.URL.EscapedPath(), "error", err)
 		return
 	}
 	a.log().Warn("web_statsig_fetch_failed", "method", request.Method, "path", request.URL.EscapedPath(), "error", err)

@@ -1,12 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -376,6 +378,131 @@ func TestStatsigWarmupFetchesMetaOnceForSharedPaths(t *testing.T) {
 	}
 	if warmedAgain, err := signer.Warm(context.Background(), "https://grok.com", "https://signer.example/sign", "token", nil, targets); err != nil || warmedAgain != 0 || fetches != 1 {
 		t.Fatalf("cached warmup=%d fetches=%d err=%v", warmedAgain, fetches, err)
+	}
+}
+
+func TestStatsigMissingMetaNegativeCacheExpires(t *testing.T) {
+	now := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	var fetches int
+	signer := newStatsigSigner()
+	signer.now = func() time.Time { return now }
+	signer.fetchMeta = func(context.Context, string, string, *infraegress.Lease) (string, error) {
+		fetches++
+		return "", fmt.Errorf("meta missing: %w", errStatsigMetaMissing)
+	}
+	sign := func() error {
+		_, _, err := signer.Sign(context.Background(), "https://grok.com", "https://signer.example/sign", "token", nil, http.MethodPost, "https://grok.com/rest/test")
+		return err
+	}
+
+	if err := sign(); !errors.Is(err, errStatsigMetaMissing) {
+		t.Fatalf("first Sign error = %v, want missing-meta", err)
+	}
+	if err := sign(); !errors.Is(err, errStatsigMetaUnavailable) || !errors.Is(err, errStatsigMetaMissing) || fetches != 1 {
+		t.Fatalf("cached Sign error = %v fetches=%d, want unavailable missing-meta and one fetch", err, fetches)
+	}
+
+	now = now.Add(statsigMetaMissingTTL)
+	if err := sign(); !errors.Is(err, errStatsigMetaMissing) || fetches != 2 {
+		t.Fatalf("expired-cache Sign error = %v fetches=%d, want refetch after TTL", err, fetches)
+	}
+}
+
+func TestStatsigNonMissingMetaErrorIsNotNegativeCached(t *testing.T) {
+	var fetches int
+	signer := newStatsigSigner()
+	signer.validateEndpoint = func(context.Context, string) error { return nil }
+	signer.fetchMeta = func(context.Context, string, string, *infraegress.Lease) (string, error) {
+		fetches++
+		return "", errors.New("Grok 首页返回 500")
+	}
+	for i := 0; i < 2; i++ {
+		if _, _, err := signer.Sign(context.Background(), "https://grok.com", "https://signer.example/sign", "token", nil, http.MethodPost, "https://grok.com/rest/test"); err == nil {
+			t.Fatal("Sign unexpectedly succeeded")
+		}
+	}
+	if fetches != 2 {
+		t.Fatalf("fetches after non-missing errors = %d, want 2", fetches)
+	}
+}
+
+func TestStatsigStaleSignatureSurvivesMissingMetaWindow(t *testing.T) {
+	now := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	var fetches int
+	signer := newStatsigSigner()
+	signer.now = func() time.Time { return now }
+	signer.fetchMeta = func(context.Context, string, string, *infraegress.Lease) (string, error) {
+		fetches++
+		return "", errStatsigMetaMissing
+	}
+	key, _, err := statsigSignatureKey("https://grok.com", "https://signer.example/sign", http.MethodPost, "https://grok.com/rest/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, 70)
+	raw[0] = 1
+	value := base64.RawStdEncoding.EncodeToString(raw)
+	signer.store(key, value, now.Add(-time.Second), now)
+
+	for i := 0; i < 2; i++ {
+		got, source, signErr := signer.Sign(context.Background(), "https://grok.com", "https://signer.example/sign", "token", nil, http.MethodPost, "https://grok.com/rest/test")
+		if signErr != nil || got != value || source != "stale" {
+			t.Fatalf("Sign() = %q, %q, %v; want stale signature", got, source, signErr)
+		}
+	}
+	if fetches != 1 {
+		t.Fatalf("missing-meta fetches with stale signature = %d, want 1", fetches)
+	}
+}
+
+func TestStatsigClearResetsMissingMetaNegativeCache(t *testing.T) {
+	var fetches int
+	signer := newStatsigSigner()
+	signer.fetchMeta = func(context.Context, string, string, *infraegress.Lease) (string, error) {
+		fetches++
+		return "", errStatsigMetaMissing
+	}
+	sign := func() {
+		_, _, _ = signer.Sign(context.Background(), "https://grok.com", "https://signer.example/sign", "token", nil, http.MethodPost, "https://grok.com/rest/test")
+	}
+
+	sign()
+	sign()
+	if fetches != 1 {
+		t.Fatalf("fetches before Clear = %d, want 1", fetches)
+	}
+	signer.Clear()
+	sign()
+	if fetches != 2 {
+		t.Fatalf("fetches after Clear = %d, want 2", fetches)
+	}
+}
+
+func TestApplySignedStatsigLogsCachedMissingMetaAtDebug(t *testing.T) {
+	var logs bytes.Buffer
+	var fetches int
+	signer := newStatsigSigner()
+	signer.fetchMeta = func(context.Context, string, string, *infraegress.Lease) (string, error) {
+		fetches++
+		return "", errStatsigMetaMissing
+	}
+	adapter := &Adapter{
+		cfg:     Config{BaseURL: "https://grok.com", StatsigMode: "url", StatsigSignerURL: "https://signer.example/sign"},
+		statsig: signer,
+		logger:  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	for range 2 {
+		request, err := http.NewRequest(http.MethodPost, "https://grok.com/rest/test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adapter.applySignedStatsig(context.Background(), request, "token", nil)
+		if value := request.Header.Get("x-statsig-id"); value != "" {
+			t.Fatalf("x-statsig-id = %q, want unset", value)
+		}
+	}
+	if fetches != 1 || !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "level=DEBUG") {
+		t.Fatalf("fetches=%d logs=%q, want one fetch and initial WARN followed by cached DEBUG", fetches, logs.String())
 	}
 }
 

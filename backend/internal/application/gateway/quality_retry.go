@@ -79,6 +79,7 @@ type QualityRetryRuntime struct {
 type QualityRecoveryRuntime struct {
 	Enabled     bool
 	Interval    time.Duration
+	MaxInterval time.Duration
 	Passes      int
 	Batch       int
 	ClientKeyID uint64
@@ -167,6 +168,12 @@ func normalizeQualityRetry(cfg QualityRetryRuntime) QualityRetryRuntime {
 	}
 	if cfg.Recovery.Interval <= 0 {
 		cfg.Recovery.Interval = 30 * time.Minute
+	}
+	if cfg.Recovery.MaxInterval <= 0 {
+		cfg.Recovery.MaxInterval = 24 * time.Hour
+	}
+	if cfg.Recovery.MaxInterval < cfg.Recovery.Interval {
+		cfg.Recovery.MaxInterval = cfg.Recovery.Interval
 	}
 	if cfg.Recovery.Passes <= 0 {
 		cfg.Recovery.Passes = 2

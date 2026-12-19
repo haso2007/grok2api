@@ -2710,6 +2710,44 @@ func (r *AccountRepository) SaveQuotaRecovery(ctx context.Context, value account
 	return err
 }
 
+func (r *AccountRepository) ListQualityRecoveryStates(ctx context.Context) ([]account.QualityRecoveryState, error) {
+	var rows []accountQualityRecoveryModel
+	if err := r.db.db.WithContext(ctx).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	states := make([]account.QualityRecoveryState, 0, len(rows))
+	for _, row := range rows {
+		state := account.QualityRecoveryState{
+			AccountID: row.AccountID, Passes: row.Passes, Failures: row.Failures, NextProbeAt: row.NextProbeAt,
+		}
+		if row.LastProbeAt != nil {
+			state.LastProbeAt = *row.LastProbeAt
+		}
+		states = append(states, state)
+	}
+	return states, nil
+}
+
+func (r *AccountRepository) SaveQualityRecoveryState(ctx context.Context, value account.QualityRecoveryState) error {
+	var lastProbeAt *time.Time
+	if !value.LastProbeAt.IsZero() {
+		lastProbeAt = &value.LastProbeAt
+	}
+	updatedAt := time.Now().UTC()
+	row := accountQualityRecoveryModel{
+		AccountID: value.AccountID, Passes: value.Passes, Failures: value.Failures, LastProbeAt: lastProbeAt,
+		NextProbeAt: value.NextProbeAt, UpdatedAt: updatedAt,
+	}
+	return r.db.db.WithContext(ctx).Save(&row).Error
+}
+
+func (r *AccountRepository) DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error {
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	return r.db.db.WithContext(ctx).Delete(&accountQualityRecoveryModel{}, "account_id IN ?", accountIDs).Error
+}
+
 func (r *AccountRepository) ClaimQuotaProbe(ctx context.Context, accountID uint64, now, leaseUntil time.Time) (bool, error) {
 	result := r.db.db.WithContext(ctx).Model(&quotaRecoveryModel{}).
 		Where("account_id = ? AND status IN ? AND next_probe_at IS NOT NULL AND next_probe_at <= ?", accountID, []string{string(account.QuotaRecoveryStatusExhausted), string(account.QuotaRecoveryStatusProbing)}, now).

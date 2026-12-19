@@ -206,6 +206,9 @@ qualityGuard:
   requestRetry:
     enabled: true
     autoDisable: true
+    recovery:
+      enabled: false
+      interval: 45m
     switchProbe:
       enabled: false
       verifiedTTL: 1h
@@ -228,12 +231,15 @@ qualityGuard:
 	if retry.SwitchProbe.Enabled || retry.SwitchProbe.VerifiedTTL.Value() != time.Hour || retry.SwitchProbe.Timeout.Value() != 20*time.Second {
 		t.Fatalf("loaded switchProbe = %#v", retry.SwitchProbe)
 	}
+	if retry.Recovery.Interval.Value() != 45*time.Minute || retry.Recovery.MaxInterval.Value() != 24*time.Hour {
+		t.Fatalf("loaded recovery defaults = %#v", retry.Recovery)
+	}
 }
 
 func TestDefaultQualityGuardRequestRetryContract(t *testing.T) {
 	t.Parallel()
 	got := defaultConfig().QualityGuard.RequestRetry
-	if got.Enabled || got.AutoDisable || got.MaxAttempts != 6 || got.HoldTimeout.Value() != 30*time.Second || got.MinOutputTokens != 8 || got.OnExhausted != "fail_closed" || got.AccountCooldown.Value() != 12*time.Hour || got.IdleAccountCooldown.Value() != 15*time.Minute || got.MinEncryptedBytes != 256 || got.EncryptedBytesPerReasoningToken != 4 || got.Recovery.Enabled || got.Recovery.Interval.Value() != 30*time.Minute || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" ||
+	if got.Enabled || got.AutoDisable || got.MaxAttempts != 6 || got.HoldTimeout.Value() != 30*time.Second || got.MinOutputTokens != 8 || got.OnExhausted != "fail_closed" || got.AccountCooldown.Value() != 12*time.Hour || got.IdleAccountCooldown.Value() != 15*time.Minute || got.MinEncryptedBytes != 256 || got.EncryptedBytesPerReasoningToken != 4 || got.Recovery.Enabled || got.Recovery.Interval.Value() != 30*time.Minute || got.Recovery.MaxInterval.Value() != 24*time.Hour || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" ||
 		!got.SwitchProbe.Enabled || got.SwitchProbe.VerifiedTTL.Value() != 30*time.Minute || got.SwitchProbe.Timeout.Value() != 45*time.Second {
 		t.Fatalf("requestRetry defaults = %#v", got)
 	}

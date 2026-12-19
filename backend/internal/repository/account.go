@@ -142,6 +142,9 @@ type AccountRepository interface {
 	ListReauthAccountIDsByLastError(ctx context.Context, provider account.Provider, lastError string) ([]uint64, error)
 	ListQualityRecoveryCandidates(ctx context.Context, now time.Time, afterID uint64, limit int) ([]account.Credential, error)
 	GetQualityRecoveryRoutingCandidate(ctx context.Context, accountID, modelRouteID uint64, upstreamModel, quotaMode string, now time.Time) (account.RoutingCandidate, error)
+	ListQualityRecoveryStates(ctx context.Context) ([]account.QualityRecoveryState, error)
+	SaveQualityRecoveryState(ctx context.Context, value account.QualityRecoveryState) error
+	DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error
 	// ListAutoCleanReauthCandidates 以 ID 游标列出达到清理年龄的 reauthRequired 账号。
 	ListAutoCleanReauthCandidates(ctx context.Context, markedBefore time.Time, includeDisabled bool, afterID uint64, limit int) ([]uint64, error)
 	// DeleteAutoCleanReauthCandidates 在事务内重新校验状态与年龄并跳过活动视频任务，返回实际删除 ID。

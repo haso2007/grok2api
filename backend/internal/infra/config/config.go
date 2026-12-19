@@ -310,6 +310,7 @@ type QualityGuardRequestRetryConfig struct {
 type QualityRecoveryConfig struct {
 	Enabled     bool     `yaml:"enabled"`
 	Interval    Duration `yaml:"interval"`
+	MaxInterval Duration `yaml:"maxInterval"`
 	Passes      int      `yaml:"passes"`
 	Batch       int      `yaml:"batch"`
 	ClientKeyID uint64   `yaml:"clientKeyId"`
@@ -980,7 +981,7 @@ func defaultConfig() Config {
 				MaxAttempts: 6, HoldTimeout: Duration(30 * time.Second), MinOutputTokens: 8, OnExhausted: "fail_closed",
 				AccountCooldown: Duration(12 * time.Hour), IdleAccountCooldown: Duration(15 * time.Minute),
 				MinEncryptedBytes: 256, EncryptedBytesPerReasoningToken: 4,
-				Recovery:    QualityRecoveryConfig{Interval: Duration(30 * time.Minute), Passes: 2, Batch: 10, Model: "grok-4.7"},
+				Recovery:    QualityRecoveryConfig{Interval: Duration(30 * time.Minute), MaxInterval: Duration(24 * time.Hour), Passes: 2, Batch: 10, Model: "grok-4.7"},
 				SwitchProbe: QualitySwitchProbeConfig{Enabled: true, VerifiedTTL: Duration(30 * time.Minute), Timeout: Duration(45 * time.Second)},
 			},
 		},

@@ -186,6 +186,8 @@ qualityGuard:
     recovery:
       enabled: false
       interval: 30m
+      # Exponential withheld-probe backoff is capped at this interval.
+      maxInterval: 24h
       passes: 2
       batch: 10
       clientKeyId: 0

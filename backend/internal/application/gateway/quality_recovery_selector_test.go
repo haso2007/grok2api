@@ -223,22 +223,47 @@ func TestQualityRecoveryCandidatesPinnedEligibilityAndRestore(t *testing.T) {
 
 func TestQualityRecoveryPassAndIntervalPolicy(t *testing.T) {
 	now := time.Now().UTC()
-	state := qualityRecoveryState{passes: 1, lastProbe: now.Add(-10 * time.Minute)}
-	if qualityRecoveryProbeDue(state, now, 30*time.Minute) {
-		t.Fatal("probe was due before the configured interval")
+	state := qualityRecoveryState{passes: 1, failures: 3, lastProbe: now.Add(-10 * time.Minute), nextProbe: now.Add(20 * time.Minute)}
+	if qualityRecoveryProbeDue(state, now) {
+		t.Fatal("probe was due before nextProbe")
 	}
-	if !qualityRecoveryProbeDue(state, now, 10*time.Minute) {
-		t.Fatal("probe was not due at the configured interval")
+	state.nextProbe = now
+	if !qualityRecoveryProbeDue(state, now) {
+		t.Fatal("probe was not due at nextProbe")
 	}
-	if got := qualityRecoveryNextPasses(state.passes, true, nil); got != 2 {
-		t.Fatalf("pass count after success = %d, want 2", got)
-	}
-	if got := qualityRecoveryNextPasses(state.passes, false, nil); got != 0 {
-		t.Fatalf("pass count after withhold = %d, want reset to 0", got)
-	}
+
 	probeErr := context.DeadlineExceeded
-	if got := qualityRecoveryNextPasses(state.passes, false, probeErr); got != state.passes {
-		t.Fatalf("pass count after probe error = %d, want unchanged %d", got, state.passes)
+	afterError := qualityRecoveryNext(state, false, probeErr, now, 30*time.Minute, 24*time.Hour)
+	if afterError.passes != state.passes || afterError.failures != state.failures {
+		t.Fatalf("state after probe error = %#v, want pass/failure counts unchanged", afterError)
+	}
+	if !afterError.lastProbe.Equal(now) || !afterError.nextProbe.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("state after probe error = %#v, want lastProbe=now and nextProbe=now+interval", afterError)
+	}
+
+	state = qualityRecoveryState{}
+	for index, want := range []time.Duration{
+		30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour,
+		8 * time.Hour, 16 * time.Hour, 24 * time.Hour, 24 * time.Hour,
+	} {
+		state = qualityRecoveryNext(state, false, nil, now, 30*time.Minute, 24*time.Hour)
+		if got := state.nextProbe.Sub(now); got != want || state.failures != index+1 || state.passes != 0 {
+			t.Fatalf("withheld #%d state = %#v, delay=%s; want failures=%d delay=%s", index+1, state, got, index+1, want)
+		}
+	}
+
+	state = qualityRecoveryNext(qualityRecoveryState{passes: 1, failures: 5}, true, nil, now, 30*time.Minute, 24*time.Hour)
+	if state.passes != 2 || state.failures != 0 || !state.nextProbe.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("state after pass = %#v, want passes=2 failures=0", state)
+	}
+	maxFailures := int(^uint(0) >> 1)
+	state = qualityRecoveryNext(qualityRecoveryState{failures: maxFailures}, false, nil, now, 30*time.Minute, 24*time.Hour)
+	if state.failures != maxFailures || !state.nextProbe.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("state after saturated failure count = %#v, want saturated failures and capped delay", state)
+	}
+	state = qualityRecoveryNext(qualityRecoveryState{}, false, nil, now, 30*time.Minute, 15*time.Minute)
+	if !state.nextProbe.Equal(now.Add(30 * time.Minute)) {
+		t.Fatalf("clamped next probe = %s, want interval %s", state.nextProbe.Sub(now), 30*time.Minute)
 	}
 }
 
@@ -247,9 +272,9 @@ func TestQualityRecoverySelectDuePrefersUnprobedThenOldest(t *testing.T) {
 	interval := 30 * time.Minute
 	makeStates := func() map[uint64]qualityRecoveryState {
 		return map[uint64]qualityRecoveryState{
-			1: {passes: 1, lastProbe: now.Add(-40 * time.Minute)},
-			2: {lastProbe: now.Add(-31 * time.Minute)},
-			3: {lastProbe: now.Add(-5 * time.Minute)},
+			1: {passes: 1, lastProbe: now.Add(-40 * time.Minute), nextProbe: now.Add(-10 * time.Minute)},
+			2: {lastProbe: now.Add(-31 * time.Minute), nextProbe: now.Add(-time.Minute)},
+			3: {lastProbe: now.Add(-5 * time.Minute), nextProbe: now.Add(25 * time.Minute)},
 		}
 	}
 	ids := []uint64{1, 2, 3, 4, 5}
@@ -265,8 +290,12 @@ func TestQualityRecoverySelectDuePrefersUnprobedThenOldest(t *testing.T) {
 			t.Fatalf("selected IDs = %v, want %v", got, want)
 		}
 	}
-	if !states[4].lastProbe.Equal(now) || !states[5].lastProbe.Equal(now) {
+	if !states[4].lastProbe.Equal(now) || !states[5].lastProbe.Equal(now) ||
+		!states[4].nextProbe.Equal(now.Add(interval)) || !states[5].nextProbe.Equal(now.Add(interval)) {
 		t.Fatalf("selected states were not marked at now: %#v %#v", states[4], states[5])
+	}
+	if got := qualityRecoverySelectDue([]uint64{4, 5}, states, now.Add(time.Minute), interval, 10); len(got) != 0 {
+		t.Fatalf("selection guard selected IDs again on the next tick: %v", got)
 	}
 	if !states[1].lastProbe.Equal(now.Add(-40*time.Minute)) || !states[2].lastProbe.Equal(now.Add(-31*time.Minute)) {
 		t.Fatalf("unselected states changed: %#v %#v", states[1], states[2])

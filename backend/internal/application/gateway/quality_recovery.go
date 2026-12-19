@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/audit"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 )
@@ -19,22 +20,24 @@ const qualityProbeInput = "A farmer has 17 sheep and all but 9 run away. How man
 
 type qualityRecoveryState struct {
 	passes    int
+	failures  int
 	lastProbe time.Time
+	nextProbe time.Time
 }
 
-func qualityRecoveryProbeDue(state qualityRecoveryState, now time.Time, interval time.Duration) bool {
-	return state.lastProbe.IsZero() || now.Sub(state.lastProbe) >= interval
+func qualityRecoveryProbeDue(state qualityRecoveryState, now time.Time) bool {
+	return state.lastProbe.IsZero() || !now.Before(state.nextProbe)
 }
 
 // qualityRecoverySelectDue prefers never-probed IDs, then the oldest lastProbe,
-// with ties by ID ascending. It marks selected IDs with lastProbe=now.
+// with ties by ID ascending. It reserves selected IDs until the next interval.
 func qualityRecoverySelectDue(ids []uint64, states map[uint64]qualityRecoveryState, now time.Time, interval time.Duration, limit int) []uint64 {
 	if limit <= 0 {
 		return nil
 	}
 	dueIDs := make([]uint64, 0, len(ids))
 	for _, id := range ids {
-		if qualityRecoveryProbeDue(states[id], now, interval) {
+		if qualityRecoveryProbeDue(states[id], now) {
 			dueIDs = append(dueIDs, id)
 		}
 	}
@@ -55,19 +58,62 @@ func qualityRecoverySelectDue(ids []uint64, states map[uint64]qualityRecoverySta
 	for _, id := range dueIDs {
 		state := states[id]
 		state.lastProbe = now
+		state.nextProbe = now.Add(interval)
 		states[id] = state
 	}
 	return dueIDs
 }
 
-func qualityRecoveryNextPasses(passes int, passed bool, probeErr error) int {
+func qualityRecoveryNext(state qualityRecoveryState, passed bool, probeErr error, now time.Time, interval, maxInterval time.Duration) qualityRecoveryState {
+	if interval <= 0 {
+		interval = 30 * time.Minute
+	}
+	if maxInterval <= 0 {
+		maxInterval = 24 * time.Hour
+	}
+	if maxInterval < interval {
+		maxInterval = interval
+	}
+	state.lastProbe = now
 	if probeErr != nil {
-		return passes
+		state.nextProbe = now.Add(interval)
+		return state
 	}
-	if !passed {
-		return 0
+	if passed {
+		state.passes++
+		state.failures = 0
+		state.nextProbe = now.Add(interval)
+		return state
 	}
-	return passes + 1
+	state.passes = 0
+	if state.failures < int(^uint(0)>>1) {
+		state.failures++
+	}
+	state.nextProbe = now.Add(qualityRecoveryBackoff(interval, maxInterval, state.failures))
+	return state
+}
+
+func qualityRecoveryBackoff(interval, maxInterval time.Duration, failures int) time.Duration {
+	if interval <= 0 {
+		interval = 30 * time.Minute
+	}
+	if maxInterval <= 0 {
+		maxInterval = 24 * time.Hour
+	}
+	if maxInterval < interval {
+		maxInterval = interval
+	}
+	delay := interval
+	for exponent := 1; exponent < failures && delay < maxInterval; exponent++ {
+		if delay > maxInterval/2 {
+			return maxInterval
+		}
+		delay *= 2
+	}
+	if delay > maxInterval {
+		return maxInterval
+	}
+	return delay
 }
 
 func (s *Service) ProbeQualityRecovery(ctx context.Context, accountID uint64) (bool, error) {
@@ -202,6 +248,10 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 			break
 		}
 	}
+	if !s.loadQualityRecoveryStates(ctx) {
+		return
+	}
+	s.pruneQualityRecoveryStates(ctx, candidateIDs)
 	s.qualityRecoveryMu.Lock()
 	probeIDs := qualityRecoverySelectDue(candidateIDs, s.qualityRecoveryState, now, cfg.Interval, cfg.Batch)
 	s.qualityRecoveryMu.Unlock()
@@ -220,12 +270,18 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 			defer func() { <-semaphore }()
 			started := time.Now()
 			passed, err := s.ProbeQualityRecovery(ctx, accountID)
+			probedAt := time.Now().UTC()
 			s.qualityRecoveryMu.Lock()
 			state := s.qualityRecoveryState[accountID]
-			state.passes = qualityRecoveryNextPasses(state.passes, passed, err)
-			passes := state.passes
+			state = qualityRecoveryNext(state, passed, err, probedAt, cfg.Interval, cfg.MaxInterval)
 			s.qualityRecoveryState[accountID] = state
 			s.qualityRecoveryMu.Unlock()
+			if saveErr := s.selector.SaveQualityRecoveryState(ctx, account.QualityRecoveryState{
+				AccountID: accountID, Passes: state.passes, Failures: state.failures,
+				LastProbeAt: state.lastProbe, NextProbeAt: state.nextProbe,
+			}); saveErr != nil {
+				s.logger.Warn("quality_recovery_state_save_failed", "account_id", accountID, "error", saveErr)
+			}
 			result := "withheld"
 			if passed {
 				result = "pass"
@@ -233,12 +289,19 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 			if err != nil {
 				result = "error"
 			}
-			logArgs := []any{"account_id", accountID, "result", result, "hold_ms", time.Since(started).Milliseconds(), "passes", passes}
+			nextProbeIn := state.nextProbe.Sub(probedAt).Milliseconds()
+			if nextProbeIn < 0 {
+				nextProbeIn = 0
+			}
+			logArgs := []any{
+				"account_id", accountID, "result", result, "hold_ms", time.Since(started).Milliseconds(),
+				"passes", state.passes, "failures", state.failures, "next_probe_in_ms", nextProbeIn,
+			}
 			if err != nil {
 				logArgs = append(logArgs, "error", err)
 			}
 			s.logger.Info("quality_recovery_probe", logArgs...)
-			if err != nil || passes < cfg.Passes {
+			if err != nil || state.passes < cfg.Passes {
 				return
 			}
 			restored, restoreErr := s.selector.RestoreQualityRecoveryAccount(ctx, accountID)
@@ -246,13 +309,78 @@ func (s *Service) runQualityRecoveryBatch(ctx context.Context) {
 				s.logger.Warn("quality_recovery_restore_failed", "account_id", accountID, "error", restoreErr)
 				return
 			}
+			if !restored {
+				return
+			}
+			if deleteErr := s.selector.DeleteQualityRecoveryStates(ctx, []uint64{accountID}); deleteErr != nil {
+				s.logger.Warn("quality_recovery_state_delete_failed", "account_id", accountID, "error", deleteErr)
+				return
+			}
 			s.qualityRecoveryMu.Lock()
 			delete(s.qualityRecoveryState, accountID)
 			s.qualityRecoveryMu.Unlock()
-			if restored {
-				s.logger.Info("quality_recovery_restored", "account_id", accountID, "passes", passes)
-			}
+			s.logger.Info("quality_recovery_restored", "account_id", accountID, "passes", state.passes)
 		}()
 	}
 	workers.Wait()
+}
+
+func (s *Service) loadQualityRecoveryStates(ctx context.Context) bool {
+	s.qualityRecoveryMu.Lock()
+	if s.qualityRecoveryLoaded {
+		s.qualityRecoveryMu.Unlock()
+		return true
+	}
+	s.qualityRecoveryMu.Unlock()
+
+	persisted, err := s.selector.ListQualityRecoveryStates(ctx)
+	if err != nil {
+		s.logger.Warn("quality_recovery_state_load_failed", "error", err)
+		return false
+	}
+
+	s.qualityRecoveryMu.Lock()
+	if !s.qualityRecoveryLoaded {
+		if s.qualityRecoveryState == nil {
+			s.qualityRecoveryState = make(map[uint64]qualityRecoveryState, len(persisted))
+		}
+		for _, value := range persisted {
+			s.qualityRecoveryState[value.AccountID] = qualityRecoveryState{
+				passes: value.Passes, failures: value.Failures,
+				lastProbe: value.LastProbeAt, nextProbe: value.NextProbeAt,
+			}
+		}
+		s.qualityRecoveryLoaded = true
+	}
+	s.qualityRecoveryMu.Unlock()
+	return true
+}
+
+func (s *Service) pruneQualityRecoveryStates(ctx context.Context, candidateIDs []uint64) {
+	candidates := make(map[uint64]struct{}, len(candidateIDs))
+	for _, id := range candidateIDs {
+		candidates[id] = struct{}{}
+	}
+	staleIDs := make([]uint64, 0)
+	s.qualityRecoveryMu.Lock()
+	for id := range s.qualityRecoveryState {
+		if _, ok := candidates[id]; ok {
+			continue
+		}
+		staleIDs = append(staleIDs, id)
+	}
+	s.qualityRecoveryMu.Unlock()
+	if len(staleIDs) == 0 {
+		return
+	}
+	sort.Slice(staleIDs, func(i, j int) bool { return staleIDs[i] < staleIDs[j] })
+	if err := s.selector.DeleteQualityRecoveryStates(ctx, staleIDs); err != nil {
+		s.logger.Warn("quality_recovery_state_prune_failed", "account_ids", staleIDs, "error", err)
+		return
+	}
+	s.qualityRecoveryMu.Lock()
+	for _, id := range staleIDs {
+		delete(s.qualityRecoveryState, id)
+	}
+	s.qualityRecoveryMu.Unlock()
 }

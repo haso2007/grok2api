@@ -516,7 +516,8 @@ func qualityRetryRuntime(value config.QualityGuardConfig) gateway.QualityRetryRu
 		FailClosed:                      value.FailClosed,
 		Recovery: gateway.QualityRecoveryRuntime{
 			Enabled: retry.Recovery.Enabled, Interval: retry.Recovery.Interval.Value(),
-			Passes: retry.Recovery.Passes, Batch: retry.Recovery.Batch,
+			MaxInterval: retry.Recovery.MaxInterval.Value(),
+			Passes:      retry.Recovery.Passes, Batch: retry.Recovery.Batch,
 			ClientKeyID: retry.Recovery.ClientKeyID, Model: retry.Recovery.Model,
 		},
 		SwitchProbe: gateway.QualitySwitchProbeRuntime{

@@ -861,6 +861,18 @@ func (s *Selector) ListQualityRecoveryCandidates(ctx context.Context, now time.T
 	return s.accounts.ListQualityRecoveryCandidates(ctx, now, afterID, limit)
 }
 
+func (s *Selector) ListQualityRecoveryStates(ctx context.Context) ([]account.QualityRecoveryState, error) {
+	return s.accounts.ListQualityRecoveryStates(ctx)
+}
+
+func (s *Selector) SaveQualityRecoveryState(ctx context.Context, value account.QualityRecoveryState) error {
+	return s.accounts.SaveQualityRecoveryState(ctx, value)
+}
+
+func (s *Selector) DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error {
+	return s.accounts.DeleteQualityRecoveryStates(ctx, accountIDs)
+}
+
 func (s *Selector) RestoreQualityRecoveryAccount(ctx context.Context, accountID uint64) (bool, error) {
 	value, err := s.accounts.Get(ctx, accountID)
 	if err != nil {

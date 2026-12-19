@@ -408,6 +408,15 @@ func TestStatsigMissingMetaNegativeCacheExpires(t *testing.T) {
 	}
 }
 
+func TestIsStatsigMetaMissing(t *testing.T) {
+	if !IsStatsigMetaMissing(errStatsigMetaMissing) || !IsStatsigMetaMissing(errStatsigMetaUnavailable) {
+		t.Fatal("missing-meta sentinel and its wrapper should be recognized")
+	}
+	if IsStatsigMetaMissing(errors.New("other failure")) {
+		t.Fatal("unrelated error was recognized as missing meta")
+	}
+}
+
 func TestStatsigNonMissingMetaErrorIsNotNegativeCached(t *testing.T) {
 	var fetches int
 	signer := newStatsigSigner()

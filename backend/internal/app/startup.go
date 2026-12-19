@@ -11,6 +11,7 @@ import (
 	auditapp "github.com/chenyme/grok2api/backend/internal/application/audit"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	webprovider "github.com/chenyme/grok2api/backend/internal/infra/provider/web"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 	httpserver "github.com/chenyme/grok2api/backend/internal/transport/http"
 )
@@ -371,7 +372,11 @@ func (a *Application) runStatsigWarmup(ctx context.Context) {
 			}
 		}
 		if err != nil && ctx.Err() == nil {
-			a.logger.Warn("web_statsig_warmup_failed", "error", err)
+			if webprovider.IsStatsigMetaMissing(err) {
+				a.logger.Debug("web_statsig_warmup_failed", "error", err)
+			} else {
+				a.logger.Warn("web_statsig_warmup_failed", "error", err)
+			}
 			a.startup.setStatsig("unavailable", "预热失败，将由请求按需重试", 0)
 		}
 		resetTimer(timer, statsigWarmupInterval)

@@ -36,6 +36,10 @@ var (
 	errStatsigMetaUnavailable = fmt.Errorf("Statsig meta temporarily unavailable: %w", errStatsigMetaMissing)
 )
 
+func IsStatsigMetaMissing(err error) bool {
+	return errors.Is(err, errStatsigMetaMissing)
+}
+
 type statsigCacheEntry struct {
 	value     string
 	expiresAt time.Time

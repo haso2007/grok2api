@@ -3,7 +3,9 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	dashboarddomain "github.com/chenyme/grok2api/backend/internal/domain/dashboard"
@@ -73,13 +75,18 @@ type Result struct {
 
 // Service 负责 Dashboard 时间范围校验和固定时间桶编排。
 type Service struct {
-	dashboard repository.DashboardRepository
-	now       func() time.Time
-	cache     *resultcache.Cache[string, Result]
+	dashboard            repository.DashboardRepository
+	qualityRecoveryKeyID atomic.Uint64
+	now                  func() time.Time
+	cache                *resultcache.Cache[string, Result]
 }
 
 func NewService(dashboard repository.DashboardRepository) *Service {
 	return &Service{dashboard: dashboard, now: time.Now, cache: resultcache.New[string, Result](32, dashboardCacheTTL)}
+}
+
+func (s *Service) SetQualityRecoveryKeyID(id uint64) {
+	s.qualityRecoveryKeyID.Store(id)
 }
 
 // Get 返回指定时间范围的 Dashboard 聚合快照。
@@ -102,16 +109,17 @@ func (s *Service) get(ctx context.Context, rawPeriod, rawTimezone string, useCac
 		return Result{}, err
 	}
 	rawNow := s.now()
+	qualityRecoveryKeyID := s.qualityRecoveryKeyID.Load()
 	if !useCache {
-		return s.load(ctx, period, bucketCount, bucketDays, location, rawNow)
+		return s.load(ctx, period, bucketCount, bucketDays, location, rawNow, qualityRecoveryKeyID)
 	}
-	cacheKey := string(period) + "\x00" + location.String()
+	cacheKey := string(period) + "\x00" + location.String() + "\x00" + strconv.FormatUint(qualityRecoveryKeyID, 10)
 	return s.cache.Load(ctx, cacheKey, rawNow, func() (Result, error) {
-		return s.load(ctx, period, bucketCount, bucketDays, location, rawNow)
+		return s.load(ctx, period, bucketCount, bucketDays, location, rawNow, qualityRecoveryKeyID)
 	})
 }
 
-func (s *Service) load(ctx context.Context, period Period, bucketCount, bucketDays int, location *time.Location, rawNow time.Time) (Result, error) {
+func (s *Service) load(ctx context.Context, period Period, bucketCount, bucketDays int, location *time.Location, rawNow time.Time, qualityRecoveryKeyID uint64) (Result, error) {
 	now := rawNow.In(location)
 	series := buildSeries(now, period, bucketCount, bucketDays)
 	boundaries := make([]time.Time, 0, len(series))
@@ -127,8 +135,9 @@ func (s *Service) load(ctx context.Context, period Period, bucketCount, bucketDa
 	activityBoundaries = append(activityBoundaries, activity[len(activity)-1].End)
 	generatedAt := rawNow.UTC()
 	aggregate, err := s.dashboard.Snapshot(ctx, repository.DashboardSnapshotWindow{
-		BucketBoundaries:   boundaries,
-		ActivityBoundaries: activityBoundaries,
+		BucketBoundaries:    boundaries,
+		ActivityBoundaries:  activityBoundaries,
+		ExcludeClientKeyIDs: qualityRecoveryClientKeyIDs(qualityRecoveryKeyID),
 	}, generatedAt)
 	if err != nil {
 		return Result{}, err
@@ -166,6 +175,13 @@ func (s *Service) load(ctx context.Context, period Period, bucketCount, bucketDa
 		TopModels:   topModels,
 		Providers:   aggregate.Providers,
 	}, nil
+}
+
+func qualityRecoveryClientKeyIDs(id uint64) []uint64 {
+	if id == 0 {
+		return nil
+	}
+	return []uint64{id}
 }
 
 func parseTimezone(value string) (*time.Location, error) {

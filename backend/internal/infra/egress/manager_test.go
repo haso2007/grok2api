@@ -358,6 +358,8 @@ func TestProbeEgressNodeIsHealthyWhenOnlyIPv4Works(t *testing.T) {
 	}
 	node := domain.Node{ID: 10, Name: "v4-only", Scope: domain.ScopeBuild, EncryptedProxyURL: encryptedProxy}
 	manager := NewManager(&mutableEgressRepository{node: node}, cipher)
+	var output bytes.Buffer
+	manager.SetLogger(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	manager.newBuildClient = func(string, time.Duration) (requestClient, error) {
 		return &scriptedRequestClient{do: func(_ int, request *http.Request) (*http.Response, error) {
 			if request.URL.Hostname() == "2606:4700:4700::1111" {
@@ -373,6 +375,10 @@ func TestProbeEgressNodeIsHealthyWhenOnlyIPv4Works(t *testing.T) {
 	}
 	if result.Status != domain.ProbeStatusHealthy || result.IPv4.Status != domain.ProbeStatusHealthy || result.IPv6.Status != domain.ProbeStatusUnhealthy || result.IPv6.Error == "" {
 		t.Fatalf("IPv4-only result = %#v", result)
+	}
+	logOutput := output.String()
+	if !strings.Contains(logOutput, "level=DEBUG msg=egress_probe_failed") || strings.Contains(logOutput, "level=WARN msg=egress_probe_failed") {
+		t.Fatalf("IPv6 failure with successful IPv4 should be debug-only: %s", logOutput)
 	}
 }
 

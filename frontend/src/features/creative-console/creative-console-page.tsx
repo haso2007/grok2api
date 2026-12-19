@@ -114,7 +114,7 @@ export function CreativeConsolePage() {
     staleTime: 30_000,
   });
   const activeKeys = useMemo(() => (keysQuery.data ?? []).filter(isUsableKey), [keysQuery.data]);
-  const effectiveKeyId = activeKeys.some((key) => key.id === selectedKeyId) ? selectedKeyId : activeKeys[0]?.id ?? "";
+  const effectiveKeyId = activeKeys.some((key) => key.id === selectedKeyId) ? selectedKeyId : activeKeys.find((key) => !key.qualityRecovery)?.id ?? activeKeys[0]?.id ?? "";
   const selectedKey = activeKeys.find((key) => key.id === effectiveKeyId);
   const modelProviderScope = (selectedKey?.providerScope ?? ["all"]).filter((value) => value !== "all");
   const modelTierScope = (selectedKey?.tierScope ?? ["all"]).filter((value) => value !== "all");

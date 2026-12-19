@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	clientkeyapp "github.com/chenyme/grok2api/backend/internal/application/clientkey"
@@ -97,5 +98,37 @@ func TestCreateDistinguishesOmittedLimitsFromExplicitZero(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("empty scope response = %d %s", response.Code, response.Body.String())
 		}
+	}
+}
+
+func TestListMarksQualityRecoveryClientKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "client-key-quality-recovery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := clientkeyapp.NewService(relational.NewClientKeyRepository(database), nil, nil, 60, 5, cipher)
+	created, err := service.Create(ctx, clientkeyapp.CreateInput{Name: "recovery probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.SetQualityRecoveryKeyID(created.Key.ID)
+
+	router := gin.New()
+	NewHandler(service).Register(router.Group("/api"))
+	request := httptest.NewRequest(http.MethodGet, "/api/client-keys", nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"qualityRecovery":true`) {
+		t.Fatalf("client key list = %d %s, want qualityRecovery true", response.Code, response.Body.String())
 	}
 }

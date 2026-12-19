@@ -184,6 +184,18 @@ type quotaRecoveryModel struct {
 
 func (quotaRecoveryModel) TableName() string { return "account_quota_recovery" }
 
+type accountQualityRecoveryModel struct {
+	AccountID   uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Passes      int    `gorm:"not null;default:0;check:chk_quality_recovery_passes,passes >= 0"`
+	Failures    int    `gorm:"not null;default:0;check:chk_quality_recovery_failures,failures >= 0"`
+	LastProbeAt *time.Time
+	NextProbeAt time.Time     `gorm:"not null;index:idx_quality_recovery_next_probe"`
+	UpdatedAt   time.Time     `gorm:"not null"`
+	Account     *accountModel `gorm:"foreignKey:AccountID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE"`
+}
+
+func (accountQualityRecoveryModel) TableName() string { return "account_quality_recovery_states" }
+
 type modelRouteModel struct {
 	ID            uint64    `gorm:"primaryKey;autoIncrement"`
 	PublicID      string    `gorm:"size:255;index:idx_model_routes_public_id_lookup;not null;check:chk_model_routes_public_id,length(trim(public_id)) BETWEEN 1 AND 255"`

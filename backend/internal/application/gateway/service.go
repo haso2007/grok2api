@@ -237,6 +237,7 @@ type Service struct {
 	qualityRetry                atomic.Pointer[QualityRetryRuntime]
 	qualityRecoveryMu           sync.Mutex
 	qualityRecoveryState        map[uint64]qualityRecoveryState
+	qualityRecoveryLoaded       bool
 	qualityRecoveryWarned       bool
 	qualityVerifiedMu           sync.Mutex
 	qualityVerifiedAt           map[uint64]time.Time

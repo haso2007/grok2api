@@ -453,6 +453,14 @@ type QuotaRecovery struct {
 	UpdatedAt       time.Time
 }
 
+type QualityRecoveryState struct {
+	AccountID   uint64
+	Passes      int
+	Failures    int
+	LastProbeAt time.Time
+	NextProbeAt time.Time
+}
+
 // RoutingCandidate 聚合账号选择热路径所需的持久化快照。
 type RoutingCandidate struct {
 	Credential           Credential

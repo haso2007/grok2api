@@ -3,10 +3,12 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,6 +116,49 @@ type qualityRecoveryBillingRepository struct {
 	}
 	reserveCalls int
 	cancelCalls  int
+}
+
+type qualityRecoveryStateRepository struct {
+	repository.AccountRepository
+	mu        sync.Mutex
+	states    map[uint64]accountdomain.QualityRecoveryState
+	saveCalls int
+}
+
+func (r *qualityRecoveryStateRepository) ListQualityRecoveryStates(ctx context.Context) ([]accountdomain.QualityRecoveryState, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	states := make([]accountdomain.QualityRecoveryState, 0, len(r.states))
+	for _, state := range r.states {
+		states = append(states, state)
+	}
+	return states, nil
+}
+
+func (r *qualityRecoveryStateRepository) SaveQualityRecoveryState(ctx context.Context, state accountdomain.QualityRecoveryState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.states[state.AccountID] = state
+	r.saveCalls++
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *qualityRecoveryStateRepository) DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	for _, accountID := range accountIDs {
+		delete(r.states, accountID)
+	}
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *qualityRecoveryBillingRepository) ReserveBillingUsage(ctx context.Context, id uint64, eventID string, amount int64, expiresAt time.Time) (bool, error) {
@@ -288,6 +333,71 @@ func TestProbeQualityRecoveryRejectsStreamReadError(t *testing.T) {
 	passed, err := env.service.ProbeQualityRecovery(context.Background(), env.credential.ID)
 	if err == nil || passed || !strings.Contains(err.Error(), "stream read failed") {
 		t.Fatalf("ProbeQualityRecovery() = %t, %v; want propagated stream read error", passed, err)
+	}
+}
+
+func TestQualityRecoveryBatchPersistsAcrossRestartAndPrunes(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	stateRepo := &qualityRecoveryStateRepository{
+		AccountRepository: env.accounts,
+		states: map[uint64]accountdomain.QualityRecoveryState{
+			999999: {AccountID: 999999, Passes: 1, LastProbeAt: time.Now().UTC()},
+		},
+	}
+	env.service.selector.accounts = stateRepo
+	probeCount := 0
+	env.adapter.handler = func(_ context.Context, _ provider.ResponseResourceRequest) (*provider.Response, error) {
+		probeCount++
+		stream := strings.Join([]string{
+			`data: {"type":"response.reasoning_summary_text.delta","delta":"plan"}`,
+			fmt.Sprintf(`data: {"type":"response.completed","response":{"id":"resp-recovery-persist-%d","model":"grok-4.7","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"output_tokens_details":{"reasoning_tokens":3}}}}`, probeCount),
+			"",
+		}, "\n")
+		return &provider.Response{
+			StatusCode: http.StatusOK, Status: http.StatusText(http.StatusOK),
+			Header: make(http.Header), Body: io.NopCloser(strings.NewReader(stream)),
+		}, nil
+	}
+
+	runtime := env.service.qualityRetryConfig()
+	runtime.Recovery.Enabled = true
+	runtime.Recovery.Interval = time.Nanosecond
+	runtime.Recovery.MaxInterval = 24 * time.Hour
+	runtime.Recovery.Passes = 2
+	env.service.UpdateQualityRetry(runtime)
+	env.service.runQualityRecoveryBatch(context.Background())
+
+	stateRepo.mu.Lock()
+	first, saved := stateRepo.states[env.credential.ID]
+	_, staleStateRetained := stateRepo.states[999999]
+	saveCalls := stateRepo.saveCalls
+	stateRepo.mu.Unlock()
+	if !saved || first.Passes != 1 || first.Failures != 0 || saveCalls != 1 {
+		t.Fatalf("first probe state = %#v, saved=%t save calls=%d; want persisted pass 1", first, saved, saveCalls)
+	}
+	if staleStateRetained {
+		t.Fatal("state for a non-candidate account was not pruned")
+	}
+
+	restarted := NewService(
+		env.service.models, env.service.audits, env.service.accounts, env.service.clientKeys,
+		env.service.providers, env.service.selector, env.service.responses, 1,
+	)
+	restarted.UpdateQualityRetry(runtime)
+	restarted.runQualityRecoveryBatch(context.Background())
+
+	restored, err := env.accounts.Get(context.Background(), env.credential.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.LastError != "" || restored.CooldownUntil != nil {
+		t.Fatalf("account after second persisted pass = %#v; want restored", restored)
+	}
+	stateRepo.mu.Lock()
+	remainingStates := len(stateRepo.states)
+	stateRepo.mu.Unlock()
+	if remainingStates != 0 {
+		t.Fatalf("persisted states after restore = %d, want 0", remainingStates)
 	}
 }
 

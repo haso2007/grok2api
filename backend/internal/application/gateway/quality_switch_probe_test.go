@@ -856,6 +856,44 @@ func TestCreateResponseAvoidedOnlyAccountFailsOpen(t *testing.T) {
 	}
 }
 
+func TestCreateResponseQualityDisabledSkipsSessionZeroReasoningSwitch(t *testing.T) {
+	env := newQualityRecoveryTestEnvironment(t, nil, 0)
+	accountA, _ := makeQualitySwitchProbeAccounts(t, env)
+	env.service.UpdateQualityRetry(QualityRetryRuntime{Enabled: false})
+	if env.service.qualityRetryConfig().Enabled {
+		t.Fatal("quality request-retry config should be disabled")
+	}
+	var logs strings.Builder
+	env.service.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	var realAccounts []uint64
+	env.adapter.handler = func(_ context.Context, request provider.ResponseResourceRequest) (*provider.Response, error) {
+		if isQualitySwitchProbeRequest(request) {
+			t.Fatal("disabled quality checks unexpectedly ran a switch probe")
+		}
+		realAccounts = append(realAccounts, request.Credential.ID)
+		return qualitySwitchResponse(http.StatusOK, "session response"), nil
+	}
+	for turn := 0; turn < 3; turn++ {
+		input := qualitySwitchMultiTurnInput(env, "zero-reasoning-quality-disabled")
+		input.PromptCacheKey = "zero-reasoning-quality-disabled-session"
+		if err := runQualitySessionZeroReasoningRequest(t, env, input, 0, ""); err != nil {
+			t.Fatalf("turn %d: %v", turn+1, err)
+		}
+	}
+	if len(realAccounts) != 3 || realAccounts[0] != accountA.ID || realAccounts[1] != accountA.ID || realAccounts[2] != accountA.ID {
+		t.Fatalf("real request accounts = %v; want A for all turns", realAccounts)
+	}
+	if strings.Contains(logs.String(), "quality_session_zero_reasoning_switch") {
+		t.Fatalf("disabled quality checks logged a session switch: %s", logs.String())
+	}
+	env.service.qualitySessionZeroMu.Lock()
+	trackedSessions := len(env.service.qualitySessionZero)
+	env.service.qualitySessionZeroMu.Unlock()
+	if trackedSessions != 0 {
+		t.Fatalf("disabled quality checks recorded %d session tracker entries", trackedSessions)
+	}
+}
+
 func TestCreateResponsePreviousResponseOwnershipDoesNotUpdateSessionZeroReasoning(t *testing.T) {
 	env := newQualityRecoveryTestEnvironment(t, nil, 0)
 	makeQualitySwitchAccountHealthy(t, env)

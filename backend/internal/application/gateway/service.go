@@ -1060,7 +1060,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 	}
 	excluded := make(map[uint64]bool)
 	zeroReasoningAvoidAccountID := uint64(0)
-	if route.Provider == accountdomain.ProviderBuild && ownership == nil && input.ForcedAccountID == 0 &&
+	if holdCfg.Enabled && route.Provider == accountdomain.ProviderBuild && ownership == nil && input.ForcedAccountID == 0 &&
 		input.ForcedEgressNodeID == 0 && !input.qualityRecoveryProbe && affinityKey != "" {
 		if accountID, ok := s.qualitySessionZeroReasoningAvoid(affinityKey, time.Now().UTC()); ok {
 			zeroReasoningAvoidAccountID = accountID
@@ -1183,7 +1183,7 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 						s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
 					}
 				}
-				if successful && qualitySessionZeroReasoningTrackingEligible(
+				if successful && holdCfg.Enabled && qualitySessionZeroReasoningTrackingEligible(
 					input, operation, record.Operation, route.Provider, ownership != nil, affinityKey,
 				) && record.OutputTokens > 0 {
 					if consecutive, newlyAvoided := s.recordQualitySessionZeroReasoning(

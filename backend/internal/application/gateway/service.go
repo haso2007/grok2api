@@ -1315,6 +1315,16 @@ attemptLoop:
 				selection, err = s.selector.beginSelectionSessionForKey(ctx, route.Provider, route.ID, route.UpstreamModel, quotaMode, affinityKey, excluded, !quotaProbeAttempted, accountScope)
 			}
 			if err == nil {
+				// 本请求已有账号被判降智：重试优先用最近通过质量检查的账号，
+				// 避免连续落到未验证的降智号上白等。
+				if errors.Is(lastErr, errQualityDegraded) {
+					now := time.Now().UTC()
+					if accountID, ok := selection.PreferVerified(excluded, func(id uint64) (time.Time, bool) {
+						return s.qualityVerifiedSince(id, now, qualityRetryVerifiedTTL)
+					}); ok {
+						s.logger.Info("quality_retry_prefer_verified", "request_id", input.RequestID, "account_id", accountID)
+					}
+				}
 				lease, err = selection.Acquire(ctx, excluded, !quotaProbeAttempted)
 			}
 		}

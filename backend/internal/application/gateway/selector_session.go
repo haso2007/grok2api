@@ -180,6 +180,31 @@ func (session *selectionSession) RetryAccount(accountID uint64) {
 	}
 }
 
+// PreferVerified 让下一次选号优先取最近通过质量检查的普通账号（时间最新者优先）。
+// 没有符合条件的账号时不改变选号顺序。
+func (session *selectionSession) PreferVerified(excluded map[uint64]bool, verifiedAt func(uint64) (time.Time, bool)) (uint64, bool) {
+	var bestID uint64
+	var bestAt time.Time
+	for _, index := range session.normalCandidates {
+		accountID := session.values[index].Credential.ID
+		if session.candidateExcluded(excluded, accountID) {
+			continue
+		}
+		at, ok := verifiedAt(accountID)
+		if !ok {
+			continue
+		}
+		if bestID == 0 || at.After(bestAt) {
+			bestID, bestAt = accountID, at
+		}
+	}
+	if bestID == 0 {
+		return 0, false
+	}
+	session.retryAccountID = bestID
+	return bestID, true
+}
+
 func (session *selectionSession) acquireQuotaProbe(ctx context.Context, excluded map[uint64]bool) (*accountLease, error) {
 	if len(session.probeCandidates) == 0 {
 		return nil, nil

@@ -56,11 +56,26 @@ func (s *Service) qualityVerified(id uint64, now time.Time, ttl time.Duration) b
 	if !ok {
 		return false
 	}
-	if now.Sub(verifiedAt) >= ttl {
-		delete(s.qualityVerifiedAt, id)
-		return false
+	return now.Sub(verifiedAt) < ttl
+}
+
+// qualityRetryVerifiedTTL bounds how old a passed quality check may be for the
+// account to be preferred when a request is retried after a quality withhold.
+const qualityRetryVerifiedTTL = 6 * time.Hour
+
+// qualityVerifiedSince returns when the account last passed a quality check,
+// if that happened within ttl.
+func (s *Service) qualityVerifiedSince(id uint64, now time.Time, ttl time.Duration) (time.Time, bool) {
+	if s == nil || id == 0 || ttl <= 0 {
+		return time.Time{}, false
 	}
-	return true
+	s.qualityVerifiedMu.Lock()
+	defer s.qualityVerifiedMu.Unlock()
+	verifiedAt, ok := s.qualityVerifiedAt[id]
+	if !ok || now.Sub(verifiedAt) >= ttl {
+		return time.Time{}, false
+	}
+	return verifiedAt, true
 }
 
 func (s *Service) clearQualityVerified(id uint64) {

@@ -28,6 +28,12 @@ func TestQualityVerifiedCacheTTL(t *testing.T) {
 	if service.qualityVerified(42, now.Add(30*time.Minute), 30*time.Minute) {
 		t.Fatal("account should no longer be verified at TTL expiry")
 	}
+	if _, ok := service.qualityVerifiedSince(42, now.Add(time.Hour), 6*time.Hour); !ok {
+		t.Fatal("a shorter TTL check must not drop the entry for a longer window")
+	}
+	if _, ok := service.qualityVerifiedSince(42, now.Add(6*time.Hour), 6*time.Hour); ok {
+		t.Fatal("account should not be preferred at the longer TTL expiry")
+	}
 	service.markQualityVerified(42, now)
 	service.clearQualityVerified(42)
 	if service.qualityVerified(42, now, 30*time.Minute) {

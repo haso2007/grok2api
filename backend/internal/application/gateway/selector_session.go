@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -13,22 +14,23 @@ import (
 // selectionSession 保存一次下游请求的候选快照和计划。账号切换时复用它，
 // 避免每次失败都重新加载整个账号池、读取并发快照并建堆。
 type selectionSession struct {
-	selector         *Selector
-	provider         account.Provider
-	modelRouteID     uint64
-	upstreamModel    string
-	quotaMode        string
-	stickyKey        string
-	values           []account.RoutingCandidate
-	quotaConsumed    map[accountQuotaConsumptionKey]int
-	normalCandidates []int
-	probeCandidates  []int
-	normalPlan       *candidatePlan
-	probePlan        *candidatePlan
-	retryAccountID   uint64
-	stickyTried      bool
-	staleCandidates  map[uint64]bool
-	materialFailures credentialMaterialFailureTracker
+	selector            *Selector
+	provider            account.Provider
+	modelRouteID        uint64
+	upstreamModel       string
+	quotaMode           string
+	stickyKey           string
+	values              []account.RoutingCandidate
+	quotaConsumed       map[accountQuotaConsumptionKey]int
+	normalCandidates    []int
+	probeCandidates     []int
+	normalPlan          *candidatePlan
+	probePlan           *candidatePlan
+	retryAccountID      uint64
+	preferredAccountIDs []uint64
+	stickyTried         bool
+	staleCandidates     map[uint64]bool
+	materialFailures    credentialMaterialFailureTracker
 }
 
 func (s *Selector) beginSelectionSession(ctx context.Context, provider account.Provider, modelRouteID uint64, upstreamModel, quotaMode, affinityKey string, excluded map[uint64]bool, allowQuotaProbe bool) (*selectionSession, error) {
@@ -157,6 +159,28 @@ func (session *selectionSession) Acquire(ctx context.Context, excluded map[uint6
 			}
 		}
 	}
+	preferred := session.preferredAccountIDs
+	session.preferredAccountIDs = nil
+	for _, accountID := range preferred {
+		if session.candidateExcluded(excluded, accountID) {
+			continue
+		}
+		candidate, ok := routingCandidateByID(session.values, session.normalCandidates, accountID)
+		if !ok {
+			continue
+		}
+		lease, err := session.selector.claimAccountSlotTracked(ctx, candidate.Credential, &session.materialFailures)
+		if err != nil {
+			if errors.Is(err, errRoutingCredentialStale) {
+				session.markCandidateStale(accountID)
+				continue
+			}
+			return nil, err
+		}
+		if lease != nil {
+			return session.completeNormalLease(ctx, lease, candidate, excluded)
+		}
+	}
 	if allowQuotaProbe {
 		lease, err := session.acquireQuotaProbe(ctx, excluded)
 		if err != nil || lease != nil {
@@ -181,28 +205,28 @@ func (session *selectionSession) RetryAccount(accountID uint64) {
 }
 
 // PreferVerified 让下一次选号优先取最近通过质量检查的普通账号（时间最新者优先）。
-// 没有符合条件的账号时不改变选号顺序。
-func (session *selectionSession) PreferVerified(excluded map[uint64]bool, verifiedAt func(uint64) (time.Time, bool)) (uint64, bool) {
-	var bestID uint64
-	var bestAt time.Time
+// 这些账号都没有空位时按原顺序选号；没有符合条件的账号时不改变选号顺序。
+func (session *selectionSession) PreferVerified(excluded map[uint64]bool, verifiedAt func(uint64) (time.Time, bool)) int {
+	type verifiedAccount struct {
+		id uint64
+		at time.Time
+	}
+	var verified []verifiedAccount
 	for _, index := range session.normalCandidates {
 		accountID := session.values[index].Credential.ID
 		if session.candidateExcluded(excluded, accountID) {
 			continue
 		}
-		at, ok := verifiedAt(accountID)
-		if !ok {
-			continue
-		}
-		if bestID == 0 || at.After(bestAt) {
-			bestID, bestAt = accountID, at
+		if at, ok := verifiedAt(accountID); ok {
+			verified = append(verified, verifiedAccount{id: accountID, at: at})
 		}
 	}
-	if bestID == 0 {
-		return 0, false
+	sort.SliceStable(verified, func(i, j int) bool { return verified[i].at.After(verified[j].at) })
+	session.preferredAccountIDs = session.preferredAccountIDs[:0]
+	for _, item := range verified {
+		session.preferredAccountIDs = append(session.preferredAccountIDs, item.id)
 	}
-	session.retryAccountID = bestID
-	return bestID, true
+	return len(verified)
 }
 
 func (session *selectionSession) acquireQuotaProbe(ctx context.Context, excluded map[uint64]bool) (*accountLease, error) {

@@ -125,6 +125,7 @@ type Record struct {
 
 // Summary 表示指定审计范围内的聚合用量。
 type Summary struct {
+	QualityRecoveryExcluded int64
 	Requests                int64
 	SuccessfulRequests      int64
 	FailedRequests          int64

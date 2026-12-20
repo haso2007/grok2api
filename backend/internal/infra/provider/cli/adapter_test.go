@@ -866,21 +866,32 @@ func TestNormalizeAccountModelCapabilitiesSuperAddsVideo15(t *testing.T) {
 func TestNormalizeAccountModelCapabilitiesAddsComposerOnlyForBuildOAuth(t *testing.T) {
 	adapter := &Adapter{}
 	oauth := account.Credential{Provider: account.ProviderBuild, AuthType: account.AuthTypeOAuth}
-	got := adapter.NormalizeAccountModelCapabilities([]string{"grok-4.5"}, &account.Billing{PlanName: "free"}, oauth)
-	if len(got) != 2 || got[0] != "grok-4.5" || got[1] != modeldomain.GrokComposer25Fast {
-		t.Fatalf("OAuth Free capabilities = %#v", got)
+	assertCapabilities := func(got []string) {
+		t.Helper()
+		seen := make(map[string]struct{}, len(got))
+		for _, model := range got {
+			seen[model] = struct{}{}
+		}
+		if len(got) != 4 {
+			t.Fatalf("capabilities = %#v, want four unique models", got)
+		}
+		for _, model := range []string{"grok-4.7", buildGrok46Model, buildGrok45Model, modeldomain.GrokComposer25Fast} {
+			if _, ok := seen[model]; !ok {
+				t.Fatalf("capabilities = %#v, missing %s", got, model)
+			}
+		}
 	}
-	got = adapter.NormalizeAccountModelCapabilities([]string{"grok-4.5", modeldomain.GrokComposer25Fast, modeldomain.GrokComposer25Fast}, nil, oauth)
-	if len(got) != 2 || got[0] != "grok-4.5" || got[1] != modeldomain.GrokComposer25Fast {
-		t.Fatalf("Composer capability was not deduplicated: %#v", got)
-	}
+	got := adapter.NormalizeAccountModelCapabilities([]string{"grok-4.7"}, &account.Billing{PlanName: "free"}, oauth)
+	assertCapabilities(got)
+	got = adapter.NormalizeAccountModelCapabilities([]string{"grok-4.7", buildGrok46Model, modeldomain.GrokComposer25Fast, modeldomain.GrokComposer25Fast}, nil, oauth)
+	assertCapabilities(got)
 	for _, credential := range []account.Credential{
 		{Provider: account.ProviderBuild, AuthType: account.AuthTypeSSO},
 		{Provider: account.ProviderWeb, AuthType: account.AuthTypeOAuth},
 	} {
-		got = adapter.NormalizeAccountModelCapabilities([]string{"grok-4.5"}, nil, credential)
-		if len(got) != 1 || got[0] != "grok-4.5" {
-			t.Fatalf("Composer leaked outside Build OAuth for %#v: %#v", credential, got)
+		got = adapter.NormalizeAccountModelCapabilities([]string{"grok-4.7"}, nil, credential)
+		if len(got) != 1 || got[0] != "grok-4.7" {
+			t.Fatalf("Build OAuth capabilities leaked for %#v: %#v", credential, got)
 		}
 	}
 }

@@ -2415,6 +2415,19 @@ function storeLanguage(language: string): void {
   }
 }
 
+Object.assign(resources["zh-CN"].translation.keys as unknown as Record<string, string>, {
+  qualityRecovery: "自动复测",
+});
+Object.assign(resources.en.translation.keys as unknown as Record<string, string>, {
+  qualityRecovery: "Auto-probe",
+});
+Object.assign(resources["zh-CN"].translation.audits as unknown as Record<string, string>, {
+  qualityRecoveryExcluded: "不含自动复测 {{count}} 次",
+});
+Object.assign(resources.en.translation.audits as unknown as Record<string, string>, {
+  qualityRecoveryExcluded: "Excludes {{count}} automatic recovery requests",
+});
+
 const storedLanguage = readStoredLanguage();
 
 void i18n.use(initReactI18next).init({

@@ -9,8 +9,9 @@ import (
 
 // DashboardSnapshotWindow 定义主趋势、上一周期与活动热力图所需的时间边界。
 type DashboardSnapshotWindow struct {
-	BucketBoundaries   []time.Time
-	ActivityBoundaries []time.Time
+	BucketBoundaries    []time.Time
+	ActivityBoundaries  []time.Time
+	ExcludeClientKeyIDs []uint64
 }
 
 // DashboardRepository 定义管理台概览所需的只读聚合查询。

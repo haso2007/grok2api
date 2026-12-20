@@ -17,6 +17,7 @@ export type ClientKeyDTO = {
   providerScope?: ProviderScopeValue[];
   tierScope?: TierScopeValue[];
   lastUsedAt?: string;
+  qualityRecovery?: boolean;
 };
 
 export type ClientKeyInput = {
@@ -40,12 +41,12 @@ export type CreateKeyResponseDTO = { key: ClientKeyDTO; secret: string };
 const clientKeyValidator = hasShape({
   id: isString, name: isString, prefix: isString, enabled: isBoolean, expiresAt: isOptional(isString),
   rpmLimit: isNumber, maxConcurrent: isNumber, billingLimitUsdTicks: isNumber, billedUsageUsdTicks: isNumber,
-  allowModelAliases: isBoolean, allowedModelIds: isArrayOf(isString), providerScope: isOptional(isArrayOf(isOneOf("all", "grok_build", "grok_web", "grok_console"))), tierScope: isOptional(isArrayOf(isOneOf("all", "free", "super"))), lastUsedAt: isOptional(isString),
+  allowModelAliases: isBoolean, allowedModelIds: isArrayOf(isString), providerScope: isOptional(isArrayOf(isOneOf("all", "grok_build", "grok_web", "grok_console"))), tierScope: isOptional(isArrayOf(isOneOf("all", "free", "super"))), lastUsedAt: isOptional(isString), qualityRecovery: isOptional(isBoolean),
 });
 const decodeClientKey = createObjectDecoder<ClientKeyDTO>("client key", {
   id: isString, name: isString, prefix: isString, enabled: isBoolean, expiresAt: isOptional(isString),
   rpmLimit: isNumber, maxConcurrent: isNumber, billingLimitUsdTicks: isNumber, billedUsageUsdTicks: isNumber,
-  allowModelAliases: isBoolean, allowedModelIds: isArrayOf(isString), providerScope: isOptional(isArrayOf(isOneOf("all", "grok_build", "grok_web", "grok_console"))), tierScope: isOptional(isArrayOf(isOneOf("all", "free", "super"))), lastUsedAt: isOptional(isString),
+  allowModelAliases: isBoolean, allowedModelIds: isArrayOf(isString), providerScope: isOptional(isArrayOf(isOneOf("all", "grok_build", "grok_web", "grok_console"))), tierScope: isOptional(isArrayOf(isOneOf("all", "free", "super"))), lastUsedAt: isOptional(isString), qualityRecovery: isOptional(isBoolean),
 });
 const decodeClientKeyPage = createPaginatedDecoder<ClientKeyDTO>(clientKeyValidator);
 const decodeCreatedClientKey = createObjectDecoder<CreateKeyResponseDTO>("created client key", { key: clientKeyValidator, secret: isString });

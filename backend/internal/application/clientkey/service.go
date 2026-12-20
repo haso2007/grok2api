@@ -78,16 +78,17 @@ type ListFilter struct {
 
 // Service 负责下游 API Key 创建、鉴权和调用限制。
 type Service struct {
-	keys          repository.ClientKeyRepository
-	rateLimiter   repository.RateLimiter
-	concurrency   repository.ConcurrencyLimiter
-	defaultRPM    atomic.Int64
-	defaultMax    atomic.Int64
-	authCache     *authKeyCache
-	touches       *touchTracker
-	cipher        *security.Cipher
-	activeMu      sync.RWMutex
-	activeBilling map[string]struct{}
+	keys                 repository.ClientKeyRepository
+	rateLimiter          repository.RateLimiter
+	concurrency          repository.ConcurrencyLimiter
+	defaultRPM           atomic.Int64
+	defaultMax           atomic.Int64
+	qualityRecoveryKeyID atomic.Uint64
+	authCache            *authKeyCache
+	touches              *touchTracker
+	cipher               *security.Cipher
+	activeMu             sync.RWMutex
+	activeBilling        map[string]struct{}
 }
 
 type billingReservationRepository interface {
@@ -109,6 +110,14 @@ func NewService(keys repository.ClientKeyRepository, rateLimiter repository.Rate
 func (s *Service) UpdateDefaults(defaultRPM, defaultMax int) {
 	s.defaultRPM.Store(int64(defaultRPM))
 	s.defaultMax.Store(int64(defaultMax))
+}
+
+func (s *Service) SetQualityRecoveryKeyID(id uint64) {
+	s.qualityRecoveryKeyID.Store(id)
+}
+
+func (s *Service) IsQualityRecoveryKeyID(id uint64) bool {
+	return id != 0 && id == s.qualityRecoveryKeyID.Load()
 }
 
 // ApplyInvalidation removes cached authorization policy after a local or remote

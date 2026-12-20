@@ -497,6 +497,23 @@ func TestAuditRepositorySummaryAppliesRangeAndGroupsPricingTier(t *testing.T) {
 	if summary.EstimatedCostInUSDTicks != 1_840_000 || summary.PricedRequests != 1 || summary.UnpricedRequests != 1 || summary.PricedTokens != 150 || summary.UnpricedTokens != 210_100 {
 		t.Fatalf("summary pricing = %#v", summary)
 	}
+
+	excluded, err := repository.Summarize(ctx, repositorypkg.AuditSummaryQuery{Start: now.Add(-7 * 24 * time.Hour), End: now, ExcludeClientKeyIDs: []uint64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excluded.QualityRecoveryExcluded != 2 || excluded.Requests != 0 {
+		t.Fatalf("excluded summary = %#v", excluded)
+	}
+	explicit, err := repository.Summarize(ctx, repositorypkg.AuditSummaryQuery{
+		Start: now.Add(-7 * 24 * time.Hour), End: now, Filter: repositorypkg.AuditListFilter{Key: "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.Requests != 2 || explicit.QualityRecoveryExcluded != 0 {
+		t.Fatalf("explicit key summary = %#v", explicit)
+	}
 }
 
 func TestAuditRepositoryStreamFailureKeepsHTTPStatusAndFiltersAsOther(t *testing.T) {

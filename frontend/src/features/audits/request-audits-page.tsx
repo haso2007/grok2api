@@ -213,6 +213,9 @@ export function RequestAuditsPage() {
           <AuditTokenMetric icon={Database} loading={summaryLoading} label={t("audits.cached")} value={formatNumber(summary?.usage.cachedInputTokens ?? 0, i18n.language, 0)} />
           <AuditTokenMetric icon={BrainCircuit} loading={summaryLoading} label={t("audits.reasoning")} value={formatNumber(summary?.usage.reasoningTokens ?? 0, i18n.language, 0)} />
         </div>
+        {(summary?.qualityRecoveryExcluded ?? 0) > 0 ? (
+          <p className="text-xs text-muted-foreground">{t("audits.qualityRecoveryExcluded", { count: formatNumber(summary?.qualityRecoveryExcluded ?? 0, i18n.language, 0) })}</p>
+        ) : null}
       </section>
 
       <DataTableShell

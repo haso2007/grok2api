@@ -81,6 +81,7 @@ type keyResponse struct {
 	ProviderScope        []string   `json:"providerScope"`
 	TierScope            []string   `json:"tierScope"`
 	LastUsedAt           *time.Time `json:"lastUsedAt,omitempty"`
+	QualityRecovery      bool       `json:"qualityRecovery"`
 }
 
 func (h *Handler) list(c *gin.Context) {
@@ -96,7 +97,7 @@ func (h *Handler) list(c *gin.Context) {
 	}
 	items := make([]keyResponse, 0, len(values))
 	for _, value := range values {
-		items = append(items, newKeyResponse(value))
+		items = append(items, h.newKeyResponse(value))
 	}
 	response.Success(c, http.StatusOK, gin.H{"items": items, "page": page, "pageSize": pageSize, "total": total})
 }
@@ -187,7 +188,7 @@ func (h *Handler) create(c *gin.Context) {
 		h.writeServiceError(c, "clientKeyCreateFailed", err)
 		return
 	}
-	response.Success(c, http.StatusCreated, gin.H{"key": newKeyResponse(created.Key), "secret": created.Secret})
+	response.Success(c, http.StatusCreated, gin.H{"key": h.newKeyResponse(created.Key), "secret": created.Secret})
 }
 
 func (h *Handler) update(c *gin.Context) {
@@ -231,7 +232,7 @@ func (h *Handler) update(c *gin.Context) {
 		h.writeServiceError(c, "clientKeyUpdateFailed", err)
 		return
 	}
-	response.Success(c, http.StatusOK, newKeyResponse(value))
+	response.Success(c, http.StatusOK, h.newKeyResponse(value))
 }
 
 func (h *Handler) revealSecret(c *gin.Context) {
@@ -279,7 +280,7 @@ func (h *Handler) writeServiceError(c *gin.Context, code string, err error) {
 	}
 }
 
-func newKeyResponse(value clientkeydomain.Key) keyResponse {
+func (h *Handler) newKeyResponse(value clientkeydomain.Key) keyResponse {
 	ids := make([]string, 0, len(value.AllowedModels))
 	for _, id := range value.AllowedModels {
 		ids = append(ids, strconv.FormatUint(id, 10))
@@ -289,6 +290,7 @@ func newKeyResponse(value clientkeydomain.Key) keyResponse {
 		RPMLimit: value.RPMLimit, MaxConcurrent: value.MaxConcurrent, BillingLimitUSDTicks: value.BillingLimitUSDTicks,
 		BilledUsageUSDTicks: value.BilledUsageUSDTicks, AllowModelAliases: value.AllowModelAliases, AllowedModelIDs: ids,
 		ProviderScope: value.ProviderScope.Values(), TierScope: value.TierScope.Values(), LastUsedAt: value.LastUsedAt,
+		QualityRecovery: h.service.IsQualityRecoveryKeyID(value.ID),
 	}
 }
 

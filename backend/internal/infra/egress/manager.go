@@ -523,11 +523,21 @@ func (m *Manager) ProbeEgressNode(ctx context.Context, node domain.Node) (domain
 	}
 	ipv4Endpoint, ipv6Endpoint := probeEndpoints(provider)
 	outcomes := make(chan outcome, 2)
+	ipv4Succeeded := make(chan bool, 1)
 	for _, probe := range []struct{ family, endpoint string }{{"ipv4", ipv4Endpoint}, {"ipv6", ipv6Endpoint}} {
-		go func() {
-			result, err := m.probeEgressEndpoint(ctx, target, provider, probe.family, probe.endpoint)
-			outcomes <- outcome{family: probe.family, result: result, err: err}
-		}()
+		probe := probe
+		if probe.family == "ipv4" {
+			go func() {
+				result, err := m.probeEgressEndpoint(ctx, target, provider, probe.family, probe.endpoint)
+				ipv4Succeeded <- err == nil && result.Status == domain.ProbeStatusHealthy
+				outcomes <- outcome{family: probe.family, result: result, err: err}
+			}()
+		} else {
+			go func() {
+				result, err := m.probeEgressEndpointWithIPv4Outcome(ctx, target, provider, probe.family, probe.endpoint, ipv4Succeeded)
+				outcomes <- outcome{family: probe.family, result: result, err: err}
+			}()
+		}
 	}
 	var ipv4Err, ipv6Err error
 	result := domain.ProbeResult{Status: domain.ProbeStatusUnhealthy, Provider: provider}
@@ -625,6 +635,10 @@ func probeEndpoints(provider domain.ProbeProvider) (string, string) {
 }
 
 func (m *Manager) probeEgressEndpoint(ctx context.Context, target preparedEgressProbe, provider domain.ProbeProvider, family, targetURL string) (result domain.ProbeFamilyResult, probeErr error) {
+	return m.probeEgressEndpointWithIPv4Outcome(ctx, target, provider, family, targetURL, nil)
+}
+
+func (m *Manager) probeEgressEndpointWithIPv4Outcome(ctx context.Context, target preparedEgressProbe, provider domain.ProbeProvider, family, targetURL string, ipv4Succeeded <-chan bool) (result domain.ProbeFamilyResult, probeErr error) {
 	startedAt := time.Now().UTC()
 	result = domain.ProbeFamilyResult{Status: domain.ProbeStatusUnhealthy, TestedAt: startedAt}
 	stage := "create_client"
@@ -673,7 +687,11 @@ func (m *Manager) probeEgressEndpoint(ctx context.Context, target preparedEgress
 			if probeErr != nil {
 				attributes = append(attributes, "error", sanitizeFlareSolverrMessage(probeErr.Error()))
 			}
-			m.log().WarnContext(ctx, "egress_probe_failed", attributes...)
+			if family == "ipv6" && ipv4Succeeded != nil && <-ipv4Succeeded {
+				m.log().DebugContext(ctx, "egress_probe_failed", attributes...)
+			} else {
+				m.log().WarnContext(ctx, "egress_probe_failed", attributes...)
+			}
 			return
 		}
 		attributes = append(attributes, "latency_ms", result.LatencyMS, "exit_ip", result.ExitIP)

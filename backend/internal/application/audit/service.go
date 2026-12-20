@@ -108,6 +108,7 @@ type Service struct {
 	stopped              atomic.Bool
 	started              atomic.Bool
 	dropped              atomic.Uint64
+	qualityRecoveryKeyID atomic.Uint64
 	now                  func() time.Time
 	summaryCache         *resultcache.Cache[string, SummaryResult]
 	ledgerMu             sync.Mutex
@@ -632,15 +633,20 @@ type SummaryUsage struct {
 }
 
 type SummaryResult struct {
-	Period      Period
-	GeneratedAt time.Time
-	Start       time.Time
-	End         time.Time
-	Usage       SummaryUsage
+	Period                  Period
+	GeneratedAt             time.Time
+	Start                   time.Time
+	End                     time.Time
+	Usage                   SummaryUsage
+	QualityRecoveryExcluded int64
 }
 
 func (s *Service) Summary(ctx context.Context, search, rawPeriod string, filter ListFilter) (SummaryResult, error) {
 	return s.summary(ctx, search, rawPeriod, filter, true)
+}
+
+func (s *Service) SetQualityRecoveryKeyID(id uint64) {
+	s.qualityRecoveryKeyID.Store(id)
 }
 
 // SummaryFresh 绕过短缓存，供管理员显式刷新时读取最新汇总。
@@ -656,17 +662,30 @@ func (s *Service) summary(ctx context.Context, search, rawPeriod string, filter 
 	if err != nil {
 		return SummaryResult{}, err
 	}
+	excludeClientKeyIDs := s.summaryExcludedClientKeyIDs(filter)
 	if !useCache {
-		return s.loadSummary(ctx, search, filter, period, start, end)
+		return s.loadSummary(ctx, search, filter, period, start, end, excludeClientKeyIDs)
 	}
-	cacheKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", period, search, filter.Model, filter.Status, filter.Mode, filter.Key, filter.Account)
+	exclusionKey := ""
+	if len(excludeClientKeyIDs) > 0 {
+		exclusionKey = strconv.FormatUint(excludeClientKeyIDs[0], 10)
+	}
+	cacheKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", period, search, filter.Model, filter.Status, filter.Mode, filter.Key, filter.Account, exclusionKey)
 	return s.summaryCache.Load(ctx, cacheKey, end, func() (SummaryResult, error) {
-		return s.loadSummary(ctx, search, filter, period, start, end)
+		return s.loadSummary(ctx, search, filter, period, start, end, excludeClientKeyIDs)
 	})
 }
 
-func (s *Service) loadSummary(ctx context.Context, search string, filter ListFilter, period Period, start, end time.Time) (SummaryResult, error) {
-	aggregate, err := s.audits.Summarize(ctx, repository.AuditSummaryQuery{Search: search, Start: start, End: end, Filter: repository.AuditListFilter{
+func (s *Service) summaryExcludedClientKeyIDs(filter ListFilter) []uint64 {
+	id := s.qualityRecoveryKeyID.Load()
+	if id == 0 || strings.TrimSpace(filter.Key) == strconv.FormatUint(id, 10) {
+		return nil
+	}
+	return []uint64{id}
+}
+
+func (s *Service) loadSummary(ctx context.Context, search string, filter ListFilter, period Period, start, end time.Time, excludeClientKeyIDs []uint64) (SummaryResult, error) {
+	aggregate, err := s.audits.Summarize(ctx, repository.AuditSummaryQuery{Search: search, Start: start, End: end, ExcludeClientKeyIDs: excludeClientKeyIDs, Filter: repository.AuditListFilter{
 		Model: filter.Model, Status: filter.Status, Mode: filter.Mode, Key: filter.Key, Account: filter.Account,
 	}})
 	if err != nil {
@@ -683,7 +702,7 @@ func (s *Service) loadSummary(ctx context.Context, search string, filter ListFil
 		usage.SuccessRate = float64(aggregate.SuccessfulRequests) / float64(aggregate.Requests) * 100
 		usage.AverageDurationMS = float64(aggregate.DurationMS) / float64(aggregate.Requests)
 	}
-	return SummaryResult{Period: period, GeneratedAt: end, Start: start, End: end, Usage: usage}, nil
+	return SummaryResult{Period: period, GeneratedAt: end, Start: start, End: end, Usage: usage, QualityRecoveryExcluded: aggregate.QualityRecoveryExcluded}, nil
 }
 
 func (s *Service) resolvePeriod(value string) (Period, time.Time, time.Time, error) {

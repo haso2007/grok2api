@@ -111,6 +111,7 @@ export type AuditSummaryDTO = {
   period: AuditPeriod;
   generatedAt: string;
   range: { start: string; end: string };
+  qualityRecoveryExcluded: number;
   usage: {
     requests: number;
     successfulRequests: number;
@@ -171,7 +172,7 @@ const decodeAuditPage = createObjectDecoder<AuditCursorPageDTO>("audit page", {
   items: isArrayOf(auditValidator), pageSize: isNumber, nextCursor: isString, hasMore: isBoolean,
 });
 const decodeAuditSummary = createObjectDecoder<AuditSummaryDTO>("audit summary", {
-  period: isOneOf("24h", "7d", "30d", "90d"), generatedAt: isString, range: hasShape({ start: isString, end: isString }),
+  period: isOneOf("24h", "7d", "30d", "90d"), generatedAt: isString, range: hasShape({ start: isString, end: isString }), qualityRecoveryExcluded: isNumber,
   usage: hasShape({
     requests: isNumber, successfulRequests: isNumber, failedRequests: isNumber, inputTokens: isNumber,
     cachedInputTokens: isNumber, outputTokens: isNumber, reasoningTokens: isNumber, totalTokens: isNumber,

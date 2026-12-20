@@ -241,6 +241,8 @@ type Service struct {
 	qualityRecoveryWarned       bool
 	qualityVerifiedMu           sync.Mutex
 	qualityVerifiedAt           map[uint64]time.Time
+	qualitySessionZeroMu        sync.Mutex
+	qualitySessionZero          map[string]qualitySessionZeroReasoningState
 	qualitySwitchProbeGroup     singleflight.Group
 }
 
@@ -281,7 +283,7 @@ func NewService(models routeResolver, audits auditRecorder, accounts *accountapp
 		selector: selector, responses: responses, logger: slog.Default(),
 		rateLimits: make(map[string]teamModelRateLimit), rateLimitTeams: make(map[uint64]teamRateLimitObservation),
 		modelSyncing: make(map[uint64]struct{}), qualityRecoveryState: make(map[uint64]qualityRecoveryState),
-		qualityVerifiedAt: make(map[uint64]time.Time),
+		qualityVerifiedAt: make(map[uint64]time.Time), qualitySessionZero: make(map[string]qualitySessionZeroReasoningState),
 	}
 	service.UpdateMaxAttempts(maxAttempts)
 	return service
@@ -1057,6 +1059,24 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 		}
 	}
 	excluded := make(map[uint64]bool)
+	zeroReasoningAvoidAccountID := uint64(0)
+	if holdCfg.Enabled && route.Provider == accountdomain.ProviderBuild && ownership == nil && input.ForcedAccountID == 0 &&
+		input.ForcedEgressNodeID == 0 && !input.qualityRecoveryProbe && affinityKey != "" {
+		if accountID, ok := s.qualitySessionZeroReasoningAvoid(affinityKey, time.Now().UTC()); ok {
+			zeroReasoningAvoidAccountID = accountID
+			excluded[accountID] = true
+		}
+	}
+	zeroReasoningAvoidFallbackUsed := false
+	probeErrors := 0
+	probeErrorLimit := holdCfg.MaxAttempts
+	if probeErrorLimit <= 0 {
+		probeErrorLimit = 1
+	}
+	probeErrorSkippedAccounts := make(map[uint64]bool)
+	probeErrorAccountOrder := make([]uint64, 0)
+	probeErrorFailOpenAccounts := make(map[uint64]bool)
+	probeErrorFallbackUsed := false
 	failureFingerprints := make(map[string]int)
 	authRecoveryAttempted := make(map[uint64]bool)
 	// Count accounts that actually reached the upstream. Credential-only skips
@@ -1162,6 +1182,25 @@ func (s *Service) createResponseAt(ctx context.Context, input Input, path string
 					}); err != nil {
 						s.logger.Error("quality_degraded_penalty_failed", "request_id", input.RequestID, "account_id", credential.ID, "error", err)
 					}
+				}
+				if successful && holdCfg.Enabled && qualitySessionZeroReasoningTrackingEligible(
+					input, operation, record.Operation, route.Provider, ownership != nil, affinityKey,
+				) && record.OutputTokens > 0 {
+					if consecutive, newlyAvoided := s.recordQualitySessionZeroReasoning(
+						affinityKey, accountID, record.OutputTokens, record.ReasoningTokens, now,
+					); newlyAvoided {
+						s.logger.Info(
+							"quality_session_zero_reasoning_switch",
+							"request_id", input.RequestID,
+							"account_id", accountID,
+							"affinity_key", qualitySessionAffinityLogKey(affinityKey),
+							"consecutive", consecutive,
+						)
+						s.clearQualityVerified(accountID)
+					}
+				}
+				if successful && zeroReasoningAvoidAccountID != 0 && accountID != zeroReasoningAvoidAccountID {
+					s.clearQualitySessionZeroReasoningAvoid(affinityKey, zeroReasoningAvoidAccountID)
 				}
 				if supportsStoredResponses && operation == audit.OperationResponses && responseID != "" && successful {
 					err := budget.run("response_ownership", finalizationOwnershipBudget, func(stageCtx context.Context) error {
@@ -1281,6 +1320,45 @@ attemptLoop:
 		}
 		timing.markSelection(time.Since(selectionStarted))
 		if err != nil {
+			if !zeroReasoningAvoidFallbackUsed && zeroReasoningAvoidAccountID != 0 && excluded[zeroReasoningAvoidAccountID] {
+				delete(excluded, zeroReasoningAvoidAccountID)
+				zeroReasoningAvoidFallbackUsed = true
+				if selection != nil {
+					selection.RetryAccount(zeroReasoningAvoidAccountID)
+				}
+				s.logger.Debug(
+					"quality_session_zero_reasoning_fail_open",
+					"request_id", input.RequestID,
+					"account_id", zeroReasoningAvoidAccountID,
+					"reason", "no_other_account",
+				)
+				attempt--
+				continue attemptLoop
+			}
+			if !probeErrorFallbackUsed && ownership == nil && input.ForcedAccountID == 0 {
+				for index := len(probeErrorAccountOrder) - 1; index >= 0; index-- {
+					accountID := probeErrorAccountOrder[index]
+					if !probeErrorSkippedAccounts[accountID] {
+						continue
+					}
+					delete(excluded, accountID)
+					delete(probeErrorSkippedAccounts, accountID)
+					probeErrorFailOpenAccounts[accountID] = true
+					probeErrorFallbackUsed = true
+					if selection != nil {
+						selection.RetryAccount(accountID)
+					}
+					s.logger.Warn(
+						"quality_switch_probe_error_fail_open",
+						"request_id", input.RequestID,
+						"account_id", accountID,
+						"probe_errors", probeErrors,
+						"reason", "no_other_account",
+					)
+					attempt--
+					continue attemptLoop
+				}
+			}
 			if lastFailure == nil {
 				lastErr = err
 			}
@@ -1337,8 +1415,8 @@ attemptLoop:
 		if qualityHoldEnabled || qualityBodyEnabled {
 			qualityAccountAttempts++
 		}
-		if qualitySwitchProbeActive && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
-			probeResult, _, _ := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
+		if qualitySwitchProbeActive && !probeErrorFailOpenAccounts[credential.ID] && !s.qualityVerified(credential.ID, time.Now().UTC(), holdCfg.SwitchProbe.VerifiedTTL) {
+			probeResult, _, probeErr := s.runQualitySwitchProbe(physicalCallCtx, adapter, credential, lease.Billing, route.UpstreamModel, path, input.ForcedEgressNodeID, input.RequestID, holdCfg.SwitchProbe)
 			switch probeResult {
 			case qualitySwitchProbePass:
 				s.markQualityVerified(credential.ID, time.Now().UTC())
@@ -1358,6 +1436,44 @@ attemptLoop:
 					continue attemptLoop
 				}
 			case qualitySwitchProbeError:
+				probeErr = firstError(probeErr, errors.New("质量切换探测失败"))
+				if ctx.Err() != nil || physicalCallCtx.Err() != nil {
+					lease.Release()
+					lastErr = firstError(ctx.Err(), physicalCallCtx.Err(), probeErr)
+					lastFailure = &UpstreamFailure{
+						HTTPStatus: 499, Code: "request_canceled", PublicMessage: "请求已取消",
+						AccountID: credential.ID, AccountName: credential.Name, Cause: lastErr,
+					}
+					break attemptLoop
+				}
+				probeErrors++
+				lastErr = probeErr
+				lastFailure = newTransportUpstreamFailure(probeErr, credential.ID, credential.Name)
+				lastFailure.HTTPStatus = http.StatusServiceUnavailable
+				if probeErrors >= probeErrorLimit {
+					s.logger.Warn(
+						"quality_switch_probe_error_fail_open",
+						"request_id", input.RequestID,
+						"account_id", credential.ID,
+						"probe_errors", probeErrors,
+						"error", probeErr.Error(),
+					)
+				} else {
+					lease.Release()
+					excluded[credential.ID] = true
+					if !probeErrorSkippedAccounts[credential.ID] {
+						probeErrorSkippedAccounts[credential.ID] = true
+						probeErrorAccountOrder = append(probeErrorAccountOrder, credential.ID)
+					}
+					s.logger.Info(
+						"quality_switch_probe_skip",
+						"request_id", input.RequestID,
+						"account_id", credential.ID,
+						"error", probeErr.Error(),
+					)
+					attempt--
+					continue attemptLoop
+				}
 			}
 		}
 		response, err := forwardResponse(lease, credential, lease.Billing)

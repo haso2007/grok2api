@@ -2944,6 +2944,93 @@ func TestNonStreamingQualityHoldRetriesAndReturnsSecondAccountBody(t *testing.T)
 	}
 }
 
+func TestNonStreamingQualityRetryPrefersVerifiedAccount(t *testing.T) {
+	ctx := context.Background()
+	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "quality-body-prefer-verified.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	accountRepo := relational.NewAccountRepository(database)
+	modelRepo := relational.NewModelRepository(database)
+	auditRepo := relational.NewAuditRepository(database)
+	responseRepo := relational.NewResponseRepository(database)
+	keyRepo := relational.NewClientKeyRepository(database)
+
+	credentials := make([]accountdomain.Credential, 0, 3)
+	for index, name := range []string{"quality-prefer-bad-1", "quality-prefer-bad-2", "quality-prefer-verified"} {
+		credential, _, createErr := accountRepo.UpsertByIdentity(ctx, accountdomain.Credential{
+			Provider: accountdomain.ProviderBuild, Name: name, SourceKey: name,
+			EncryptedAccessToken: name, EncryptedRefreshToken: "refresh-" + name,
+			ExpiresAt: time.Now().Add(time.Hour), Enabled: true,
+			AuthStatus: accountdomain.AuthStatusActive, Priority: 200 - index, MaxConcurrent: 1,
+		})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		credentials = append(credentials, credential)
+	}
+	if err := modelRepo.UpsertDiscovered(ctx, accountdomain.ProviderBuild, []string{"grok-4.6"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range credentials {
+		if err := modelRepo.ReplaceAccountCapabilities(ctx, credential.ID, []string{"grok-4.6"}, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := keyRepo.Create(ctx, clientkey.Key{
+		Name: "quality-prefer-key", Prefix: "qpref", SecretHash: strings.Repeat("c", 64),
+		EncryptedSecret: "encrypted", Enabled: true, RPMLimit: 120, MaxConcurrent: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noThinking := `{"id":"resp-bad","output":[{"type":"message","content":[{"type":"output_text","text":"` + strings.Repeat("bad answer ", 8) + `"}]}]}`
+	thinking := `{"id":"resp-good","output":[{"type":"reasoning","summary":[{"text":"real reasoning"}]},{"type":"message","content":[{"type":"output_text","text":"good answer"}]}]}`
+	adapter := &scriptedBuildAdapter{responses: map[uint64][]scriptedBuildResponse{
+		credentials[0].ID: {{status: http.StatusOK, body: noThinking}},
+		credentials[1].ID: {{status: http.StatusOK, body: noThinking}},
+		credentials[2].ID: {{status: http.StatusOK, body: thinking}},
+	}}
+	registry := provider.NewRegistry(adapter)
+	sticky := memory.NewStickyStore()
+	accountService := accountapp.NewService(accountRepo, auditRepo, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil)
+	selector := NewSelector(accountRepo, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
+	service := NewService(modelRepo, auditRepo, accountService, clientkeyapp.NewService(nil, nil, nil, 60, 4, nil), registry, selector, responseRepo, 3)
+	service.UpdateQualityRetry(QualityRetryRuntime{Enabled: true, MaxAttempts: 3, MinOutputTokens: 8, OnExhausted: qualityRetryFailOpen})
+	service.markQualityVerified(credentials[2].ID, time.Now().UTC().Add(-time.Hour))
+
+	result, err := service.CreateResponse(ctx, Input{
+		RequestID: "req-quality-prefer", ClientKey: key, PublicModel: "grok-4.6",
+		Body: []byte(`{"model":"grok-4.6","input":"explain briefly","stream":false}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Finalize(Usage{}, "resp-good", "")
+	_ = result.Body.Close()
+	if !strings.Contains(string(body), "good answer") || strings.Contains(string(body), "bad answer") {
+		t.Fatalf("response body = %s; want second account body only", body)
+	}
+	if attempts := adapter.Attempts(); len(attempts) != 2 || attempts[0] != credentials[0].ID || attempts[1] != credentials[2].ID {
+		t.Fatalf("attempts = %v, want first account then the verified account", attempts)
+	}
+	penalized, err := accountRepo.Get(ctx, credentials[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if penalized.LastError != lastErrorMissingThinking || penalized.CooldownUntil == nil {
+		t.Fatalf("first account was not penalized: %#v", penalized)
+	}
+}
+
 func TestNonStreamingQualityHoldRespectsMaxAttempts(t *testing.T) {
 	ctx := context.Background()
 	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "quality-body-attempt-cap.db"))

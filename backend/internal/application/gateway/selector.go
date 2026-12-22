@@ -850,7 +850,60 @@ func (s *Selector) AcquirePinnedForQualityProbe(ctx context.Context, provider ac
 	return s.acquirePinned(ctx, provider, accountID, modelRouteID, upstreamModel, quotaMode, true, true, scope)
 }
 
-func (s *Selector) acquirePinned(ctx context.Context, provider account.Provider, accountID, modelRouteID uint64, upstreamModel, quotaMode string, inference, ignoreEgressLeaseBlock bool, requestedScope clientkeydomain.AccountScope) (lease *accountLease, err error) {
+func (s *Selector) AcquirePinnedForQualityRecovery(ctx context.Context, provider account.Provider, accountID, modelRouteID uint64, upstreamModel, quotaMode string, scope clientkeydomain.AccountScope) (*accountLease, error) {
+	if provider != account.ProviderBuild {
+		return nil, pinnedUnavailableError(accountID, "")
+	}
+	return s.acquirePinnedWithRecovery(ctx, provider, accountID, modelRouteID, upstreamModel, quotaMode, true, false, scope, true)
+}
+
+func (s *Selector) ListQualityRecoveryCandidates(ctx context.Context, now time.Time, afterID uint64, limit int) ([]account.Credential, error) {
+	return s.accounts.ListQualityRecoveryCandidates(ctx, now, afterID, limit)
+}
+
+func (s *Selector) ListQualityRecoveryStates(ctx context.Context) ([]account.QualityRecoveryState, error) {
+	return s.accounts.ListQualityRecoveryStates(ctx)
+}
+
+func (s *Selector) SaveQualityRecoveryState(ctx context.Context, value account.QualityRecoveryState) error {
+	return s.accounts.SaveQualityRecoveryState(ctx, value)
+}
+
+func (s *Selector) DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error {
+	return s.accounts.DeleteQualityRecoveryStates(ctx, accountIDs)
+}
+
+func (s *Selector) RestoreQualityRecoveryAccount(ctx context.Context, accountID uint64) (bool, error) {
+	value, err := s.accounts.Get(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	if value.Provider != account.ProviderBuild || value.AuthStatus != account.AuthStatusActive ||
+		(value.LastError != account.LastErrorMissingThinking && value.LastError != account.LastErrorMissingThinkingDisabled) {
+		return false, nil
+	}
+	if value.LastError == account.LastErrorMissingThinkingDisabled {
+		if value.Enabled {
+			return false, nil
+		}
+		value.Enabled = true
+	} else if !value.Enabled {
+		return false, nil
+	}
+	value.CooldownUntil = nil
+	value.LastError = ""
+	if _, err := s.accounts.Update(ctx, value); err != nil {
+		return false, err
+	}
+	s.ApplyInvalidation(repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: account.ProviderBuild, AccountID: accountID})
+	return true, nil
+}
+
+func (s *Selector) acquirePinned(ctx context.Context, provider account.Provider, accountID, modelRouteID uint64, upstreamModel, quotaMode string, inference, ignoreEgressLeaseBlock bool, requestedScope clientkeydomain.AccountScope) (*accountLease, error) {
+	return s.acquirePinnedWithRecovery(ctx, provider, accountID, modelRouteID, upstreamModel, quotaMode, inference, ignoreEgressLeaseBlock, requestedScope, false)
+}
+
+func (s *Selector) acquirePinnedWithRecovery(ctx context.Context, provider account.Provider, accountID, modelRouteID uint64, upstreamModel, quotaMode string, inference, ignoreEgressLeaseBlock bool, requestedScope clientkeydomain.AccountScope, allowQualityRecovery bool) (lease *accountLease, err error) {
 	accountScope, scopeValid := clientkeydomain.NormalizeAccountScope(requestedScope)
 	defer annotateSelectionAccountScope(&err, accountScope)
 	if !scopeValid || !accountScope.AllowsProvider(provider) {
@@ -861,12 +914,20 @@ func (s *Selector) acquirePinned(ctx context.Context, provider account.Provider,
 	if err != nil {
 		return nil, err
 	}
+	recoveryCandidate := false
+	found := false
 	quotaConsumed := s.quotaConsumptionSnapshot(provider)
 	healthOverrides := s.routingHealthSnapshot(provider, now)
 	for _, candidate := range values {
 		value := applyHealthSnapshot(candidate.Credential, healthOverrides)
 		if value.ID != accountID {
 			continue
+		}
+		found = true
+		recoveryCandidate = allowQualityRecovery && qualityRecoveryMarkerEligible(value, now)
+		if recoveryCandidate {
+			candidate.Credential = value
+			return s.acquireQualityRecoveryCandidate(ctx, provider, upstreamModel, quotaMode, accountScope, candidate, now, quotaConsumed)
 		}
 		if !accountScopeAllowsCandidate(provider, accountScope, candidate) {
 			if accountScope.IsRestricted() {
@@ -940,7 +1001,101 @@ func (s *Selector) acquirePinned(ctx context.Context, provider account.Provider,
 		lease.QuotaMode = effectiveQuotaMode(candidate, quotaMode)
 		return lease, nil
 	}
+	if allowQualityRecovery && !found {
+		candidate, getErr := s.accounts.GetQualityRecoveryRoutingCandidate(ctx, accountID, modelRouteID, upstreamModel, quotaMode, now)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if !qualityRecoveryMarkerEligible(candidate.Credential, now) {
+			return nil, pinnedUnavailableError(accountID, candidate.Credential.Name)
+		}
+		return s.acquireQualityRecoveryCandidate(ctx, provider, upstreamModel, quotaMode, accountScope, candidate, now, quotaConsumed)
+	}
 	return nil, pinnedUnavailableError(accountID, "")
+}
+
+func qualityRecoveryMarkerEligible(value account.Credential, now time.Time) bool {
+	if value.Provider != account.ProviderBuild || value.AuthStatus != account.AuthStatusActive {
+		return false
+	}
+	switch value.LastError {
+	case account.LastErrorMissingThinking:
+		return value.Enabled && value.CooldownUntil != nil && now.Before(*value.CooldownUntil)
+	case account.LastErrorMissingThinkingDisabled:
+		return !value.Enabled
+	default:
+		return false
+	}
+}
+
+func (s *Selector) acquireQualityRecoveryCandidate(ctx context.Context, provider account.Provider, upstreamModel, quotaMode string, scope clientkeydomain.AccountScope, candidate account.RoutingCandidate, now time.Time, quotaConsumed map[accountQuotaConsumptionKey]int) (*accountLease, error) {
+	value := candidate.Credential
+	if !accountScopeAllowsCandidate(provider, scope, candidate) {
+		return nil, pinnedUnavailableError(value.ID, value.Name)
+	}
+	if !s.candidateSupportsModel(provider, upstreamModel, quotaMode, candidate) {
+		return nil, &SelectionUnavailableError{Reason: SelectionUnsupportedModel}
+	}
+	if candidate.ModelQuotaBlock != nil && now.Before(candidate.ModelQuotaBlock.CooldownUntil) {
+		return nil, &SelectionUnavailableError{Reason: SelectionModelCooling, RetryAfter: retryDelay(now, candidate.ModelQuotaBlock.CooldownUntil)}
+	}
+	if candidateEgressLeaseCooling(candidate, value, now) {
+		return nil, &SelectionUnavailableError{Reason: SelectionCooling, RetryAfter: retryDelay(now, candidate.EgressLeaseBlock.CooldownUntil)}
+	}
+	if value.LastError == account.LastErrorMissingThinking && (value.CooldownUntil == nil || !now.Before(*value.CooldownUntil)) {
+		return nil, pinnedUnavailableError(value.ID, value.Name)
+	}
+	if value.LastError == account.LastErrorMissingThinkingDisabled && value.Enabled {
+		return nil, pinnedUnavailableError(value.ID, value.Name)
+	}
+	if recovery := candidate.QuotaRecovery; recovery != nil && recovery.Status != account.QuotaRecoveryStatusActive {
+		if recovery.NextProbeAt == nil || now.Before(*recovery.NextProbeAt) {
+			var retryAfter time.Duration
+			if recovery.NextProbeAt != nil {
+				retryAfter = retryDelay(now, *recovery.NextProbeAt)
+			}
+			return nil, &SelectionUnavailableError{Reason: SelectionQuotaExhausted, RetryAfter: retryAfter}
+		}
+		lease, err := s.acquirePinnedCapacity(ctx, value, nil, true)
+		if err != nil {
+			if errors.Is(err, errRoutingCredentialStale) {
+				return nil, pinnedUnavailableError(value.ID, value.Name)
+			}
+			return nil, err
+		}
+		claimed, err := s.accounts.ClaimQuotaProbe(ctx, value.ID, now, now.Add(quotaProbeLease))
+		if err != nil || !claimed {
+			lease.Release()
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("绑定的上游账号恢复探测已被占用")
+		}
+		lease.QuotaProbe = true
+		lease.QuotaProbeKind = recovery.Kind
+		lease.Billing = candidate.Billing
+		return lease, nil
+	}
+	if candidate.Billing != nil && candidate.Billing.IsExhausted(value.MinimumRemaining) {
+		return nil, &SelectionUnavailableError{Reason: SelectionQuotaExhausted}
+	}
+	if quotaWindowExhausted(candidate, quotaConsumed) {
+		var retryAfter time.Duration
+		if candidate.QuotaWindow.ResetAt != nil {
+			retryAfter = retryDelay(now, *candidate.QuotaWindow.ResetAt)
+		}
+		return nil, &SelectionUnavailableError{Reason: SelectionQuotaExhausted, RetryAfter: retryAfter}
+	}
+	lease, err := s.acquirePinnedCapacity(ctx, value, nil, true)
+	if err != nil {
+		if errors.Is(err, errRoutingCredentialStale) {
+			return nil, pinnedUnavailableError(value.ID, value.Name)
+		}
+		return nil, err
+	}
+	lease.Billing = candidate.Billing
+	lease.QuotaMode = effectiveQuotaMode(candidate, quotaMode)
+	return lease, nil
 }
 
 func pinnedUnavailableError(accountID uint64, name string) *SelectionUnavailableError {
@@ -1334,11 +1489,22 @@ func (s *Selector) markFailure(ctx context.Context, credential account.Credentia
 	}
 	until := time.Now().UTC().Add(cooldown)
 	lastError := fmt.Sprintf("upstream status %d", status)
+	healthMarker := ""
+	if soft {
+		switch credential.LastError {
+		case account.LastErrorMissingThinking, account.LastErrorMissingThinkingDisabled:
+			lastError = credential.LastError
+			healthMarker = credential.LastError
+			if credential.CooldownUntil != nil && credential.CooldownUntil.After(until) {
+				until = *credential.CooldownUntil
+			}
+		}
+	}
 	healthErr := s.accounts.UpdateHealth(ctx, credential.ID, credential.Provider, effectiveFailureCount, &until, lastError, false)
 	if healthErr == nil {
 		s.ApplyInvalidation(repository.InvalidationEvent{
 			Kind: repository.InvalidationAccountHealthChanged, Provider: credential.Provider, AccountID: credential.ID,
-			FailureCount: effectiveFailureCount, CooldownUntil: &until,
+			FailureCount: effectiveFailureCount, CooldownUntil: &until, HealthMarker: healthMarker,
 		})
 	}
 	if status == 401 || status == 402 || status == 403 || status == 429 {
@@ -2095,10 +2261,15 @@ func (s *Selector) claimAccountSlot(ctx context.Context, value account.Credentia
 	return s.claimAccountSlotTracked(ctx, value, nil)
 }
 
-func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Credential, materialFailures *credentialMaterialFailureTracker) (*accountLease, error) {
+func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Credential, materialFailures *credentialMaterialFailureTracker, recoveryCandidate ...bool) (*accountLease, error) {
+	qualityRecovery := len(recoveryCandidate) > 0 && recoveryCandidate[0]
 	now := time.Now().UTC()
 	value = s.applyRoutingHealth(value, now)
-	if value.CooldownUntil != nil && now.Before(*value.CooldownUntil) {
+	if qualityRecovery {
+		if !qualityRecoveryMarkerEligible(value, now) {
+			return nil, pinnedUnavailableError(value.ID, value.Name)
+		}
+	} else if value.CooldownUntil != nil && now.Before(*value.CooldownUntil) {
 		return nil, nil
 	}
 	limit := value.MaxConcurrent
@@ -2117,9 +2288,22 @@ func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Cr
 		s.announceLeaseReturn()
 	}
 	if s.accounts != nil {
-		material, loadErr := s.accounts.GetCredentialMaterial(ctx, value.ID, value.Provider)
+		var material account.CredentialMaterial
+		var loadErr error
+		if qualityRecovery {
+			material, loadErr = s.accounts.GetQualityRecoveryCredentialMaterial(ctx, value.ID, now)
+		} else {
+			material, loadErr = s.accounts.GetCredentialMaterial(ctx, value.ID, value.Provider)
+		}
 		if loadErr != nil {
 			releaseSlot()
+			if qualityRecovery {
+				if errors.Is(loadErr, repository.ErrNotFound) {
+					s.ApplyInvalidation(repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: value.Provider, AccountID: value.ID})
+					return nil, pinnedUnavailableError(value.ID, value.Name)
+				}
+				return nil, fmt.Errorf("加载账号 %d 的恢复探测凭据: %w", value.ID, loadErr)
+			}
 			return nil, s.skipUnusableCredentialMaterial(ctx, value, loadErr, materialFailures)
 		}
 		materialFailures.reset()
@@ -2139,11 +2323,11 @@ func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Cr
 	}}, nil
 }
 
-func (s *Selector) acquirePinnedCapacity(ctx context.Context, value account.Credential, materialFailures *credentialMaterialFailureTracker) (*accountLease, error) {
+func (s *Selector) acquirePinnedCapacity(ctx context.Context, value account.Credential, materialFailures *credentialMaterialFailureTracker, recoveryCandidate ...bool) (*accountLease, error) {
 	_, _, _, capacityWait := s.routingConfig()
 	deadline := time.Now().Add(capacityWait)
 	for {
-		lease, err := s.claimAccountSlotTracked(ctx, value, materialFailures)
+		lease, err := s.claimAccountSlotTracked(ctx, value, materialFailures, recoveryCandidate...)
 		if err != nil || lease != nil {
 			return lease, err
 		}

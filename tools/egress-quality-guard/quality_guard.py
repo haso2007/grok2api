@@ -555,11 +555,6 @@ def generation_window_ms(first_token_ms: int, duration_ms: int, reasoning_tokens
     generation_ms = duration_ms - first_token_ms
     if reasoning_tokens > 0 and generation_ms < first_token_ms and generation_ms < 1000:
         return duration_ms
-    # A late first token with a tiny tail is prompt-processing latency, not a
-    # generation window; use the full duration so short chat/tool answers after
-    # long prompts are not classified as hard_tps.
-    if generation_ms < 1000 and first_token_ms >= generation_ms * 10:
-        return duration_ms
     return generation_ms
 
 

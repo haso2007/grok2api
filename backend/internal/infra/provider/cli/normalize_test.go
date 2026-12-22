@@ -124,6 +124,11 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 		{name: "Chat model default", operation: conversation.OperationChat, body: `{"input":"hello"}`, wantSummary: "concise", wantObject: true},
 		{name: "Chat explicit effort", operation: conversation.OperationChat, body: `{"input":"hello","reasoning":{"effort":"high"}}`, wantSummary: "concise", wantEffort: "high", wantObject: true},
 		{name: "Chat explicit summary", operation: conversation.OperationChat, body: `{"input":"hello","reasoning":{"effort":"high","summary":"detailed"}}`, wantSummary: "detailed", wantEffort: "high", wantObject: true},
+		{name: "Messages model default", operation: conversation.OperationMessages, body: `{"input":"hello"}`, wantSummary: "concise", wantObject: true},
+		{name: "Messages disabled thinking", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"disabled"}}`},
+		{name: "Messages zero thinking budget", operation: conversation.OperationMessages, body: `{"input":"hello","thinking":{"type":"enabled","budget_tokens":0}}`},
+		{name: "Messages explicit none", operation: conversation.OperationMessages, body: `{"input":"hello","reasoning":{"effort":"none"}}`, wantEffort: "none", wantObject: true},
+		{name: "Messages existing encrypted include", operation: conversation.OperationMessages, body: `{"input":"hello","include":["reasoning.encrypted_content"]}`, wantSummary: "concise", wantObject: true},
 		{name: "native Responses remains caller controlled", operation: conversation.OperationResponses, body: `{"input":"hello"}`},
 	}
 	for _, test := range tests {
@@ -143,11 +148,34 @@ func TestNormalizeBuildChatRequestsVisibleReasoningSummary(t *testing.T) {
 			if !ok {
 				return
 			}
-			if reasoning["summary"] != test.wantSummary {
+			if test.wantSummary == "" {
+				if _, exists := reasoning["summary"]; exists {
+					t.Fatalf("summary = %#v, want no injected summary", reasoning["summary"])
+				}
+			} else if reasoning["summary"] != test.wantSummary {
 				t.Fatalf("summary = %#v, want %q", reasoning["summary"], test.wantSummary)
 			}
 			if effort, _ := reasoning["effort"].(string); effort != test.wantEffort {
 				t.Fatalf("effort = %q, want %q", effort, test.wantEffort)
+			}
+			if test.operation == conversation.OperationMessages && test.wantSummary != "" {
+				values, ok := payload["include"].([]any)
+				if !ok {
+					t.Fatalf("Messages include = %#v, want array", payload["include"])
+				}
+				encryptedContentCount := 0
+				for _, value := range values {
+					if value == "reasoning.encrypted_content" {
+						encryptedContentCount++
+					}
+				}
+				if encryptedContentCount != 1 {
+					t.Fatalf("Messages encrypted include count = %d, want 1: %#v", encryptedContentCount, values)
+				}
+			} else if test.operation == conversation.OperationMessages {
+				if _, exists := payload["include"]; exists {
+					t.Fatalf("Messages include = %#v, want no injected include", payload["include"])
+				}
 			}
 		})
 	}
@@ -199,60 +227,6 @@ func TestNormalizeBuildMaxAcrossCompatibilityProtocols(t *testing.T) {
 				t.Fatalf("reasoning = %#v, want max normalized to xhigh", payload["reasoning"])
 			}
 		})
-	}
-}
-
-func TestNormalizeBuildStripsUnsupportedNoneEffort(t *testing.T) {
-	dropped, err := normalizeBuildRequest([]byte(`{"reasoning":{"effort":"none"},"input":"hello"}`), "grok-4.6", conversation.OperationResponses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(dropped, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := payload["reasoning"]; ok {
-		t.Fatalf("unsupported none should be removed, got %#v", payload["reasoning"])
-	}
-
-	kept, err := normalizeBuildRequest([]byte(`{"reasoning":{"effort":"NONE","summary":"concise"},"input":"hello"}`), "grok-4.6", conversation.OperationResponses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(kept, &payload); err != nil {
-		t.Fatal(err)
-	}
-	reasoning, _ := payload["reasoning"].(map[string]any)
-	if reasoning == nil || reasoning["summary"] != "concise" || reasoning["effort"] != nil {
-		t.Fatalf("summary should stay without effort, got %#v", payload["reasoning"])
-	}
-
-	chat, _, err := conversation.ConvertRequestWithOptions(
-		[]byte(`{"model":"public","messages":[{"role":"user","content":"hello"}],"reasoning_effort":"none"}`),
-		"grok-4.6",
-		conversation.OperationChat,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	normalized, err := normalizeBuildRequest(chat, "grok-4.6", conversation.OperationChat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(normalized), `"none"`) {
-		t.Fatalf("chat none leaked: %s", normalized)
-	}
-
-	supported, err := normalizeBuildRequest([]byte(`{"reasoning":{"effort":"none"},"input":"hello"}`), "grok-4.3", conversation.OperationResponses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(supported, &payload); err != nil {
-		t.Fatal(err)
-	}
-	reasoning, _ = payload["reasoning"].(map[string]any)
-	if reasoning == nil || reasoning["effort"] != "none" {
-		t.Fatalf("supported none was rewritten: %#v", payload["reasoning"])
 	}
 }
 
@@ -372,6 +346,37 @@ func TestNormalizeBuildRequestDoesNotInventStreamToolCalls(t *testing.T) {
 	}
 	if _, exists := payload["stream_tool_calls"]; exists {
 		t.Fatalf("stream_tool_calls must remain client/model controlled: %#v", payload)
+	}
+}
+
+func TestNormalizeBuildRequestDefaultsToolChoiceForNonemptyTools(t *testing.T) {
+	const tools = `"tools":[{"type":"function","name":"lookup"}]`
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "missing choice", body: `{"input":"hello",` + tools + `}`, want: `"auto"`},
+		{name: "null choice", body: `{"input":"hello",` + tools + `,"tool_choice":null}`, want: `"auto"`},
+		{name: "required choice", body: `{"input":"hello",` + tools + `,"tool_choice":"required"}`, want: `"required"`},
+		{name: "explicitly disabled", body: `{"input":"hello",` + tools + `,"tool_choice":"none"}`, want: `"none"`},
+		{name: "no tools", body: `{"input":"hello"}`},
+		{name: "empty tools", body: `{"input":"hello","tools":[]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			normalized, err := normalizeBuildRequest([]byte(test.body), "grok-4.7", conversation.OperationResponses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(normalized, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(payload["tool_choice"]); got != test.want {
+				t.Fatalf("tool_choice = %s, want %s", got, test.want)
+			}
+		})
 	}
 }
 

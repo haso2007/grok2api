@@ -652,7 +652,9 @@ func (r *AuditRepository) ListCursor(ctx context.Context, input repository.Audit
 	}
 	var rows []requestAuditModel
 	query = applyStableSort(query, input.Sort, fields, fallback, "request_audits.id")
-	if err := query.Omit("request_headers_json").Limit(input.Limit + 1).Find(&rows).Error; err != nil {
+	// Headers are loaded only to derive the conversation identifier; the list
+	// payload stays free of full request headers.
+	if err := query.Limit(input.Limit + 1).Find(&rows).Error; err != nil {
 		return nil, false, err
 	}
 	hasMore := len(rows) > input.Limit
@@ -661,7 +663,9 @@ func (r *AuditRepository) ListCursor(ctx context.Context, input repository.Audit
 	}
 	out := make([]audit.Record, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, toAuditDomain(row))
+		record := toAuditDomain(row)
+		record.RequestHeaders = nil
+		out = append(out, record)
 	}
 	return out, hasMore, nil
 }
@@ -683,6 +687,14 @@ func (r *AuditRepository) Summarize(ctx context.Context, input repository.AuditS
 		UnpricedTokens          int64
 	}
 	query := applyAuditQuery(r.db.db.WithContext(ctx).Model(&requestAuditModel{}), input.Search, input.Start, input.End, input.Filter)
+	var qualityRecoveryExcluded int64
+	if len(input.ExcludeClientKeyIDs) > 0 {
+		if err := applyAuditQuery(r.db.db.WithContext(ctx).Model(&requestAuditModel{}), input.Search, input.Start, input.End, input.Filter).
+			Where("client_key_id IN ?", input.ExcludeClientKeyIDs).Count(&qualityRecoveryExcluded).Error; err != nil {
+			return audit.Summary{}, err
+		}
+		query = query.Where("(client_key_id IS NULL OR client_key_id NOT IN ?)", input.ExcludeClientKeyIDs)
+	}
 	if err := query.Select(`
 		COUNT(*) AS requests,
 		` + auditSuccessAggregate + ` AS successful_requests,
@@ -700,7 +712,8 @@ func (r *AuditRepository) Summarize(ctx context.Context, input repository.AuditS
 		return audit.Summary{}, err
 	}
 	result := audit.Summary{
-		Requests: aggregate.Requests, SuccessfulRequests: aggregate.SuccessfulRequests, FailedRequests: aggregate.Requests - aggregate.SuccessfulRequests,
+		QualityRecoveryExcluded: qualityRecoveryExcluded,
+		Requests:                aggregate.Requests, SuccessfulRequests: aggregate.SuccessfulRequests, FailedRequests: aggregate.Requests - aggregate.SuccessfulRequests,
 		InputTokens: aggregate.InputTokens, CachedInputTokens: aggregate.CachedInputTokens, OutputTokens: aggregate.OutputTokens,
 		ReasoningTokens: aggregate.ReasoningTokens, TotalTokens: aggregate.TotalTokens, DurationMS: aggregate.DurationMS,
 		EstimatedCostInUSDTicks: aggregate.EstimatedCostInUSDTicks, PricedRequests: aggregate.PricedRequests,

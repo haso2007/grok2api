@@ -158,8 +158,9 @@ type SortCursor struct {
 }
 
 type AuditSummaryQuery struct {
-	Search string
-	Start  time.Time
-	End    time.Time
-	Filter AuditListFilter
+	Search              string
+	Start               time.Time
+	End                 time.Time
+	Filter              AuditListFilter
+	ExcludeClientKeyIDs []uint64
 }

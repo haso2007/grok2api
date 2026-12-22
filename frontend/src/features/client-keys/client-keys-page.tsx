@@ -333,7 +333,10 @@ export function ClientKeysPage() {
                 <TableRow className="group h-14" key={key.id} data-state={selected.has(key.id) ? "selected" : undefined}>
                   <TableCell><Checkbox checked={selected.has(key.id)} onCheckedChange={(checked) => toggleKey(key.id, checked === true)} aria-label={t("common.selectItem", { name: key.name })} /></TableCell>
                   <TableCell className="min-w-0">
-                    <span className="block truncate font-medium" title={key.name}>{key.name}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium" title={key.name}>{key.name}</span>
+                      {key.qualityRecovery ? <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">{t("keys.qualityRecovery")}</Badge> : null}
+                    </span>
                     <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
                       {key.allowedModelIds.length === 0 ? t("keys.allModels") : t("keys.selectedModels", { count: key.allowedModelIds.length })}
                       {key.allowModelAliases ? ` · ${t("keys.modelAliases")}` : ""}

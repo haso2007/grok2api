@@ -20,12 +20,6 @@ type AccountUpsertResult struct {
 	Created bool
 }
 
-// NamedAccount is the id-and-name projection used by admin account pickers.
-type NamedAccount struct {
-	ID   uint64
-	Name string
-}
-
 // BuildBotFlagCredential is the minimal encrypted credential projection used to
 // rebuild persisted Build bot-risk metadata outside the request path.
 type BuildBotFlagCredential struct {
@@ -108,7 +102,6 @@ type AccountRepository interface {
 	// previously rejected refresh token once.
 	ListEnabledCredentialRefreshAccountIDs(ctx context.Context, provider account.Provider, refreshableOnly bool) ([]uint64, error)
 	CountProviderAccountsByIDs(ctx context.Context, provider account.Provider, ids []uint64) (int64, error)
-	ListProviderAccountNames(ctx context.Context, provider account.Provider) ([]NamedAccount, error)
 	// CountAvailableAmong counts how many of the given account IDs currently match the
 	// same "available/schedulable" predicate used by Summarize for the provider.
 	CountAvailableAmong(ctx context.Context, provider account.Provider, ids []uint64, now time.Time) (int64, error)
@@ -123,6 +116,7 @@ type AccountRepository interface {
 	HasActive(ctx context.Context, provider account.Provider) (bool, error)
 	ListRoutingCandidates(ctx context.Context, provider account.Provider, modelRouteID uint64, upstreamModel, quotaMode string) ([]account.RoutingCandidate, error)
 	GetCredentialMaterial(ctx context.Context, accountID uint64, provider account.Provider) (account.CredentialMaterial, error)
+	GetQualityRecoveryCredentialMaterial(ctx context.Context, accountID uint64, now time.Time) (account.CredentialMaterial, error)
 	Get(ctx context.Context, id uint64) (account.Credential, error)
 	LinkWebToBuild(ctx context.Context, webAccountID, buildAccountID uint64) error
 	GetBillings(ctx context.Context, accountIDs []uint64) (map[uint64]account.Billing, error)
@@ -146,6 +140,11 @@ type AccountRepository interface {
 	CountCleanupWithLinked(ctx context.Context, provider account.Provider, statuses []string, now time.Time, targets []account.Provider) (CleanupPreview, error)
 	// ListReauthAccountIDsByLastError 列出指定 Provider 下 last_error 精确匹配的 reauthRequired 账号。
 	ListReauthAccountIDsByLastError(ctx context.Context, provider account.Provider, lastError string) ([]uint64, error)
+	ListQualityRecoveryCandidates(ctx context.Context, now time.Time, afterID uint64, limit int) ([]account.Credential, error)
+	GetQualityRecoveryRoutingCandidate(ctx context.Context, accountID, modelRouteID uint64, upstreamModel, quotaMode string, now time.Time) (account.RoutingCandidate, error)
+	ListQualityRecoveryStates(ctx context.Context) ([]account.QualityRecoveryState, error)
+	SaveQualityRecoveryState(ctx context.Context, value account.QualityRecoveryState) error
+	DeleteQualityRecoveryStates(ctx context.Context, accountIDs []uint64) error
 	// ListAutoCleanReauthCandidates 以 ID 游标列出达到清理年龄的 reauthRequired 账号。
 	ListAutoCleanReauthCandidates(ctx context.Context, markedBefore time.Time, includeDisabled bool, afterID uint64, limit int) ([]uint64, error)
 	// DeleteAutoCleanReauthCandidates 在事务内重新校验状态与年龄并跳过活动视频任务，返回实际删除 ID。

@@ -1,6 +1,9 @@
 package audit
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type Operation string
 
@@ -114,6 +117,7 @@ type Record struct {
 	RequestMethod           string
 	RequestPath             string
 	RequestHeaders          map[string][]string
+	ConversationID          string
 	AttemptCount            int
 	Attempts                []Attempt
 	CreatedAt               time.Time
@@ -121,6 +125,7 @@ type Record struct {
 
 // Summary 表示指定审计范围内的聚合用量。
 type Summary struct {
+	QualityRecoveryExcluded int64
 	Requests                int64
 	SuccessfulRequests      int64
 	FailedRequests          int64
@@ -135,4 +140,23 @@ type Summary struct {
 	UnpricedRequests        int64
 	PricedTokens            int64
 	UnpricedTokens          int64
+}
+
+// ConversationIDFromHeaders returns the client conversation identifier carried
+// by the request headers, or "" when the client does not send one.
+func ConversationIDFromHeaders(headers map[string][]string) string {
+	for name, values := range headers {
+		if !strings.EqualFold(name, "X-Grok-Conv-Id") {
+			continue
+		}
+		for _, value := range values {
+			if value = strings.TrimSpace(value); value != "" {
+				if len(value) > 128 {
+					value = value[:128]
+				}
+				return value
+			}
+		}
+	}
+	return ""
 }

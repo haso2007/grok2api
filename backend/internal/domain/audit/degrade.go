@@ -69,16 +69,3 @@ func OutputTokensPerSecond(outputTokens, reasoningTokens, firstTokenMS, duration
 	}
 	return float64(outputTokens) * 1000 / float64(generationMS)
 }
-
-// UnreliableGenerationWindow reports a first token so late and a tail so short
-// that the tail is prompt-processing latency, not a generation window. Chat and
-// probe audits leave TPS unset for these rows instead of recording a burst
-func UnreliableGenerationWindow(firstTokenMS, durationMS int64) bool {
-	if firstTokenMS < 0 || durationMS <= 0 || firstTokenMS >= durationMS {
-		return false
-	}
-	// The first token must have taken at least ten times the tail to appear
-	const firstTokenTailRatio = int64(10)
-	generationMS := GenerationWindowMS(firstTokenMS, durationMS, 0)
-	return generationMS < DefaultDegradeMinGenMS && firstTokenMS >= generationMS*firstTokenTailRatio
-}

@@ -110,48 +110,6 @@ type PublicProxyProfile struct {
 	UpdatedAt        time.Time
 }
 
-type BuildOAuthProxy struct {
-	ID                uint64
-	Name              string
-	EncryptedProxyURL string
-	Enabled           bool
-	ProbeStatus       ProbeStatus
-	LastProbedAt      *time.Time
-	ProbeLatencyMS    int
-	ProbeStatusCode   int
-	ProbeError        string
-	ProbeExitIP       string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-type PublicBuildOAuthProxy struct {
-	ID                uint64
-	Name              string
-	Enabled           bool
-	ProxyDisplay      string
-	ProxyFingerprint  string
-	AccountBoundProxy bool
-	ProbeStatus       ProbeStatus
-	LastProbedAt      *time.Time
-	ProbeLatencyMS    int
-	ProbeStatusCode   int
-	ProbeError        string
-	ProbeExitIP       string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-type BuildOAuthProbeResult struct {
-	Status     ProbeStatus
-	TestedAt   time.Time
-	LatencyMS  int
-	StatusCode int
-	Error      string
-	Target     string
-	ExitIP     string
-}
-
 type ProbeStatus string
 
 const (

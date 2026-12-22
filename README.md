@@ -24,9 +24,6 @@
 > Check out [DEEIX-AI / DEEIX-Chat](https://github.com/DEEIX-AI/DEEIX-Chat), a lightweight, integrated AI platform for model routing, chat, files, tools, billing, identity, and operations.
 
 > [!NOTE]
-> **This fork (ganzizi/grok2api) includes the egress quality guard integration.** The child-compatible `qualityGuard` and Build `requestRetry` defaults are enabled in passive mode; Web and Console streaming stay on their native paths. Images are built from this repository by default; set `GROK2API_IMAGE` or `GROK2API_QG_IMAGE` to use a registry image. Fork deltas for the next upstream merge: [docs/ops/fork-delta.md](./docs/ops/fork-delta.md).
-
-> [!NOTE]
 > This project is for technical research and learning purposes only. Please comply with Grok's official terms of use and local laws when using it; otherwise, you will be solely responsible for all consequences!
 
 
@@ -37,6 +34,10 @@
 
 
 <table>
+<tr>
+<td width="200" align="center" valign="middle"><a href="https://nekoapi.ai/?aff=O9WMYEN7"><img src="frontend/public/sponner/nekocode.png" alt="NekoCode" width="160"></a></td>
+<td valign="middle">NekoCode provides a unified API for Claude Code, Codex, and OpenAI-compatible clients. Developers can compare model pricing, follow setup guides for their preferred tools, and review API usage in the dashboard. <a href="https://nekoapi.ai/?aff=O9WMYEN7">Sign up here</a> to connect your tools and start making API calls.</td>
+</tr>
 <tr>
 <td width="200" align="center" valign="middle"><a href="https://www.packyapi.com/register"><img src="frontend/public/sponner/packycode.png" alt="PackyCode" width="180"></a></td>
 <td valign="middle">PackyCode is a stable and professional API relay for Claude Code, Codex, Gemini, and leading Chinese models. With fast unified access, full-stack observability, risk controls, elastic scaling, and cost optimization, it delivers a smooth developer experience. <a href="https://www.packyapi.com/register">Sign up here</a> to bring production-ready AI into your workflows.</td>
@@ -164,12 +165,12 @@ Each Provider keeps its own credentials, quota, health, cooldown, concurrency, a
 Official images support `linux/amd64` and `linux/arm64`.
 
 ```bash
-git clone https://github.com/ganzizi/grok2api.git
+git clone https://github.com/chenyme/grok2api.git
 cd grok2api
-./scripts/bootstrap-lab-config.sh
+cp config.example.yaml config.yaml
 ```
 
-Or copy `config.example.yaml` and fill secrets yourself:
+Generate secrets and place them in `config.yaml`:
 
 ```bash
 openssl rand -hex 32
@@ -186,10 +187,11 @@ bootstrapAdmin:
   password: "replace-with-a-strong-password"
 ```
 
-Start the gateway:
+Start the service:
 
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs -f grok2api
 ```
 
@@ -234,6 +236,8 @@ After first sign-in, change the administrator password and remove `bootstrapAdmi
 
 
 Imports accept UTF-8 BOM. Bulk quota sync, Build credential renewal, Web→Build/Console conversion, account tools, and cleanup report live progress.
+
+The account list shows the personal Dashboard plan and shared weekly quota. **Sync Dashboard quota** uses the linked Web SSO when available, or the standalone Console SSO, to populate one snapshot for a confirmed merged account and its linked providers. Rows without a current snapshot show **Not synced**. This does not clear legacy data or change routing limits.
 
 Build refresh tokens may rotate when renewed. Do not actively share one Build credential between grok2api, the official CLI, another gateway, or another independent client: one client can consume a token that another client still holds. Authorize each active client separately, or transfer the credential only after the previous client has stopped using it.
 
@@ -287,6 +291,7 @@ Web Imagine generation maps `aspect_ratio` and `n` to the browser protocol. `siz
 ### Grok Console
 
 Console uses the catalog built into the current release. Conversation forwarding is stateless, while image, video, and voice use the standard xAI resource APIs.
+Console inference goes to `console.x.ai`, while identity and quota sync go to `grok.com`. Both honor the Console account's egress binding.
 
 
 | Model                                                                         | Type              | Gateway surfaces                                                                                                 |
@@ -295,6 +300,7 @@ Console uses the catalog built into the current release. Conversation forwarding
 | `grok-4.20-0309-reasoning`                                                    | Conversation      | Chat Completions, Responses, Messages; the model reasons but the upstream rejects configurable `reasoningEffort` |
 | `grok-4.20-multi-agent-0309`                                                  | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-4.5`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
+| `grok-4.7`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-4.3`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-build-0.1`                                                              | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-imagine-image`                                                          | Image, Image Edit | Images Generations, Images Edits                                                                                 |
@@ -374,22 +380,21 @@ Egress nodes are scoped to Build, Web, Console, or Web assets. The admin console
 - Fallback per scope: none, direct, or a fixed node
 - Proxy-pool mode without global cooldown after one connection failure
 - Immediate recovery probes after fixed-proxy transport failures, with per-node coalescing and bounded waiting for fast retry
-- [Egress Quality Guard](./tools/egress-quality-guard/README.md) for per-node probes, quarantine, and recovery; it starts with the normal `docker compose up -d` flow
+- Optional [Egress Quality Guard](./tools/egress-quality-guard/README.md) for active per-node model probes, guarded quarantine, and recovery; enable it with the built-in `quality-guard` Compose profile
 - Nodes whose proxy username contains `{account}` are treated as lease-scoped: a passive anomaly temporarily removes only the audited account lease, then recovery pins the probe to that same account and node. An unhealthy probe renews the hold; an expired hold no longer blocks routing if the sidecar is unavailable, so stale guard state cannot strand an account indefinitely. The shared node is never disabled and the rendered proxy identity is never exposed. Ordinary fixed sticky sessions can still be managed as separate nodes
-- Give each sticky session its own fixed node (`proxyPool=false`). Do not merge several stickies into one node, or the guard can only quarantine the whole group
 
 Hysteria and TUIC are not supported yet. FlareSolverr accepts only HTTP/SOCKS proxy URLs, so automatic clearance refresh cannot use a tunnel share URL directly.
 
-`config.example.yaml` includes the qualityGuard settings enabled by default for Build. The main service creates and reuses a non-exportable system probe identity automatically:
+To enable the guard, add a `qualityGuard` section to `config.yaml`, then start
+the profile. The main service creates and reuses a non-exportable system probe
+identity automatically:
 
 ```yaml
 qualityGuard:
   enabled: true
   model: "grok-4.6"
-  # Withhold thinking-model streams that have no streamed reasoning.
-  # Observe for up to 30s. A stub plus enough visible output at the deadline
-  # is withheld; empty stub-only streams keep waiting. Floor-met dumps that
-  # flush a short greeting in under 1s are also withheld.
+  # Hold streams with evidence of missing streamed reasoning; tool turns and
+  # terminal plain-text turns without reasoning evidence are passed through.
   requestRetry:
     enabled: true
     maxAttempts: 6
@@ -400,21 +405,40 @@ qualityGuard:
     autoDisable: true
     accountCooldown: 12h
     idleAccountCooldown: 15m
+    # Optional recovery probes; leave disabled unless a dedicated client key is configured.
+    recovery:
+      enabled: false
+      interval: 30m
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s
 ```
 
-`requestRetry` runs on the gateway request path and is independent of the sidecar. It is enabled by default for Build only, because the sidecar manages Build egress; Web and Console requests remain outside this Build-specific quality policy. A Build thinking-model stream with enough visible output and no streamed reasoning is **not delivered**; replay-safe stateless requests may try another account. TUI follow-ups (`previous_response_id`) and hosted-tool turns are still held for classification, but a quality withhold never replays account-bound state or side-effecting tools across accounts; `onExhausted` returns `503 quality_degraded` or releases that held body. `autoDisable: true` disables an account on the first confirmed missing-thinking or degraded output-speed hit (soft-TPS, hard-TPS, or buffered-burst); an empty or short hold uses the idle cooldown and is not auto-disabled. The Account Maintenance switch controls `autoDisable`; turning it off restores the YAML `requestRetry.enabled` policy. Context compaction, image, video, and ForcedEgress probe requests are unchanged.
+`requestRetry` runs on the gateway request path and is independent of the sidecar. The example above explicitly enables it; built-in defaults and `config.example.yaml` leave both `enabled` and `autoDisable` off. Either switch enables request-path quality checks and retries. Only first-turn requests are checked; multi-turn requests are passed through without a quality hold or body inspection because Grok 4.7 does not stream reasoning in multi-turn agent contexts even on healthy accounts. Before a first-turn stream terminates, quality detectors wait rather than withhold unless a real reasoning delta arrives. At the hold deadline, tool turns and responses with no reasoning evidence are delivered; evidence-backed turns without plaintext reasoning can be withheld when they have enough visible output or match a dump detector. For terminal pure-text turns, no reasoning evidence means the model may have chosen not to think: a stream with no encrypted evidence and (where available) zero reported reasoning tokens is delivered. This also applies to non-streaming Responses and Chat requests; bodies over 8 MiB pass through without inspection. Non-streaming Messages requests are checked only when the client explicitly requested thinking. For streaming Messages requests without thinking, the gateway asks Build for a concise reasoning summary and includes `reasoning.encrypted_content`, unless thinking was explicitly disabled, and uses internal SSE comments to recognize evidence and actual reasoning without adding a visible thinking block; those comments are removed before delivery. `autoDisable: true` disables an account on the first confirmed missing-thinking or degraded output-speed hit (soft-TPS, hard-TPS, or buffered-burst). The Account Maintenance switch controls `autoDisable`; turning it off restores the YAML `requestRetry.enabled` policy. If every attempt still has no reasoning, `onExhausted` either returns `503 quality_degraded` or delivers the last body. Context compaction is exempt from both missing-thinking and output-speed account penalties. Image, video, stored-response, and ForcedEgress probe requests are unchanged.
+
+Optional `requestRetry.recovery` probes only Build accounts disabled/cooling for the two missing-thinking markers. Set `enabled: true` and a dedicated `clientKeyId`; with a missing key, recovery stops and logs a warning. Each eligible account is probed no more often than `interval`; `passes` consecutive Responses probes with real reasoning restore it. Other account errors are not counted as a failed pass.
+
+`requestRetry.switchProbe` runs a short first-turn Responses probe before forwarding a multi-turn request to an unverified Build account; the client's multi-turn body is still passed through without the normal quality hold/body check. A successful first-turn reasoning delta verifies that account for `verifiedTTL`; probe errors do not penalize the account and the request proceeds normally. `enabled` defaults to true, with a 30-minute verification TTL and 45-second timeout. It remains gated by request-path quality detection, so stock installations with both `enabled` and `autoDisable` off do not probe.
 
 ```bash
-docker compose up -d --build
+docker compose --profile quality-guard up -d --build
 ```
 
 Existing preview deployments that still contain `clientKeyID` can upgrade
 directly. The field is accepted for compatibility but ignored and can be
 removed; any manually created probe key is intentionally left untouched.
 
-After changing this configuration, run `docker compose restart grok2api egress-quality-guard` to reload the base settings; policy edits made in the admin page still hot-reload.
+After changing this configuration, run `docker compose --profile quality-guard restart grok2api egress-quality-guard` to reload the base settings; policy edits made in the admin page still hot-reload.
 
-The sidecar receives a narrowly scoped internal credential from the main service and never stores or uses the administrator password. See the linked guide before enabling automatic quarantine.
+The normal `docker compose up -d` command does not start the guard or generate
+probe traffic. The sidecar receives a narrowly scoped internal credential from
+the main service and never stores or uses the administrator password. See the
+linked guide before enabling automatic quarantine.
 
 Resin usernames can contain `{account}`:
 
@@ -505,7 +529,7 @@ Important optional settings:
 - `routing.segmentedSelectorEnabled`: enabled by default for pools with at least 3,000 eligible accounts; bounds dynamic concurrency reads while retaining quota/tier priorities, sticky sessions, full-planner fallback, and atomic guards.
 - `routing.autoAssignMaxNodeShare` / `routing.autoAssignMaxMigrationShare`: optional large-pool guards. `0` (default) keeps the historical unbounded first-pass evacuation and the existing 200-move ceiling for capacity/rebalance repair. Set `0.05`–`1` only when a quarantined node would otherwise dump thousands of auto accounts onto the last healthy exits. `GROK2API_AUTO_ASSIGN_MAX_NODE_SHARE` and `GROK2API_AUTO_ASSIGN_MAX_MIGRATION_SHARE` override the YAML when set.
 - Build response-header timeout and exact-match 403 invalidation rules are hot-reloadable.
-- **Sync latest version** applies the validated Grok Build client version and User-Agent.
+- **Sync latest version** fills in this gateway release's verified [Unified Grok Build CLI](https://docs.grok.com/build/whats-new) version and User-Agent. Save to apply them; upgrading the gateway does not overwrite existing settings.
 
 
 

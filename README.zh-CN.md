@@ -24,9 +24,6 @@
 > 推荐个人新项目 [DEEIX-AI / DEEIX-Chat](https://github.com/DEEIX-AI/DEEIX-Chat)：面向多模型路由、对话、文件、工具、计费与运维的一体化轻量 AI 平台。
 
 > [!NOTE]
-> **本 fork（ganzizi/grok2api）已集成出口质量守护。** 兼容子分支的 `qualityGuard` 与 Build `requestRetry` 默认以 passive 模式启用；Web 和 Console 流式请求保持原生路径，不进入 Build 专用质量拦截。默认从本仓库构建镜像，也可通过 `GROK2API_IMAGE` 或 `GROK2API_QG_IMAGE` 指定镜像。相对上游的行为差与下次合入清单见 [docs/ops/fork-delta.md](./docs/ops/fork-delta.md)。
-
-> [!NOTE]
 > 本项目仅供技术研究与学习交流。使用时请务必遵循 Grok 官方的使用条款及当地法律法规，否则一切后果自负！
 
 ## 赞助商
@@ -35,6 +32,10 @@
 
 <table>
 
+<tr>
+<td width="200" align="center" valign="middle"><a href="https://nekoapi.ai/?aff=O9WMYEN7"><img src="frontend/public/sponner/nekocode.png" alt="NekoCode" width="160"></a></td>
+<td valign="middle">NekoCode 提供统一的 API，支持接入 Claude Code、Codex 和 OpenAI 兼容客户端。开发者可以比较模型价格、根据接入文档配置常用工具，并在控制台查看 API 调用记录。<a href="https://nekoapi.ai/?aff=O9WMYEN7">点此注册</a>，接入常用工具并开始调用模型。</td>
+</tr>
 <tr>
 <td width="200" align="center" valign="middle"><a href="https://www.packyapi.com/register"><img src="frontend/public/sponner/packycode.png" alt="PackyCode" width="180"></a></td>
 <td valign="middle">PackyCode 是稳定专业的 API 中转服务商，支持 Claude Code、Codex、Gemini 及多种国模，提供统一高速入口、全栈可观测、风控与弹性扩容。<a href="https://www.packyapi.com/register">点此注册</a>，轻松将大模型接入业务流程。</td>
@@ -153,9 +154,9 @@ flowchart LR
 官方镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 ```bash
-git clone https://github.com/ganzizi/grok2api.git
+git clone https://github.com/chenyme/grok2api.git
 cd grok2api
-./scripts/bootstrap-lab-config.sh
+cp config.example.yaml config.yaml
 ```
 
 生成密钥并写入 `config.yaml`：
@@ -175,11 +176,11 @@ bootstrapAdmin:
   password: "替换为强密码"
 ```
 
-启动主程序：
+启动服务：
 
 ```bash
-./scripts/bootstrap-lab-config.sh   # 生成 config.yaml 和随机密钥
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs -f grok2api
 ```
 
@@ -220,6 +221,8 @@ pnpm dev
 | Console | 粘贴/TXT SSO、JSON/JSONL | 可重新导入的账号文件 |
 
 导入兼容 UTF-8 BOM。批量额度同步、Build 凭据续期、Web→Build/Console 转换、账号工具和账号清理均显示实时进度。
+
+账号页的套餐和共享周额度来自个人 Dashboard。使用「同步 Dashboard 额度」后，确认合并的账号及其关联渠道显示同一份快照；没有有效快照则显示「待同步」。刷新优先使用关联的 Web SSO；没有 Web 关联的 Console 使用自身 SSO。该操作不会清理旧数据或修改选号与限流。
 
 Build Refresh Token 在续期时可能发生轮换。请勿让 grok2api、官方 CLI、其他网关或独立客户端同时使用同一份 Build 凭据，否则其中一个客户端可能消费另一个客户端仍在保存的旧 Token。建议为每个活跃客户端分别授权；如需迁移凭据，应先停止旧客户端继续使用。
 
@@ -264,6 +267,7 @@ Web 使用内置目录并按账号等级过滤；更高等级继承低等级模�
 ### Grok Console
 
 Console 使用当前版本内置目录。对话为无状态转发；图片、视频和语音使用 xAI 标准资源接口。
+Console 推理访问 `console.x.ai`，账号身份与额度同步访问 `grok.com`；两者都遵循 Console 账号的出口绑定。
 
 | 模型 | 类型 | 网关接口能力 |
 | :-- | :-- | :-- |
@@ -271,6 +275,7 @@ Console 使用当前版本内置目录。对话为无状态转发；图片、视
 | `grok-4.20-0309-reasoning` | 对话 | Chat Completions、Responses、Messages；模型会推理，但上游不接受可配置 `reasoningEffort` |
 | `grok-4.20-multi-agent-0309` | 对话 | Chat Completions、Responses、Messages |
 | `grok-4.5` | 对话 | Chat Completions、Responses、Messages |
+| `grok-4.7` | 对话 | Chat Completions、Responses、Messages |
 | `grok-4.3` | 对话 | Chat Completions、Responses、Messages |
 | `grok-build-0.1` | 对话 | Chat Completions、Responses、Messages |
 | `grok-imagine-image` | 图像、图像编辑 | Images Generations、Images Edits |
@@ -345,21 +350,18 @@ curl http://127.0.0.1:8000/v1/responses \
 - 按作用域配置无回退、直连或固定节点
 - 代理池模式，单次连接失败不会触发全局冷却
 - 固定代理传输失败后立即复测；同节点复测自动合并，后续绑定请求限时等待并在恢复后快速重试
-- [出口质量守护程序](./tools/egress-quality-guard/README.zh-CN.md)：逐节点模型探测、防误杀隔离和自动恢复；随普通 `docker compose up -d` 流程启动
+- 可选的[出口质量守护程序](./tools/egress-quality-guard/README.zh-CN.md)，支持逐节点模型探测、防误杀隔离和自动恢复；通过内置的 `quality-guard` Compose profile 按需启用
 - 代理用户名包含 `{account}` 的节点会被识别为租约级节点：被动审计异常只会临时移出对应的账号租约，冷却后固定使用同一账号和节点复测，复测异常会续期；若 sidecar 不可用，已到期的隔离不会继续阻断路由，避免孤儿状态永久卡住账号。共享节点始终不会因此停用，也不会暴露渲染后的代理身份。普通固定 sticky 会话仍可按独立节点管理
-- 固定 sticky 会话应各自建成独立节点（`proxyPool=false`）。不要把多条 sticky 合成一个节点，否则质量守护只能整组摘流，无法定位坏会话
 
 Hysteria 与 TUIC 暂未支持。FlareSolverr 仅接受 HTTP/SOCKS 代理地址，因此自动刷新 Clearance 暂不能直接使用隧道分享链接。
 
-`config.example.yaml` 已包含默认启用的 Build qualityGuard 配置，主程序会自动创建并稳定复用不可导出的系统探测身份：
+首次启用时只需在 `config.yaml` 中增加 `qualityGuard` 并启动 profile。主程序会自动创建并稳定复用不可导出的系统探测身份：
 
 ```yaml
 qualityGuard:
   enabled: true
   model: "grok-4.6"
-  # 思考模型缺流式 reasoning 时先扣住响应，换号再打，不把降智正文发给用户。
-  # 最多观察 30 秒；stub 加上足够可见输出在超时后扣住（TUI 30s 后的短问候），
-  # 空 stub 继续等。floor 已达标但 1 秒内吐短回复的也扣。
+  # 仅在有推理证据但缺少流式明文 reasoning 时 hold；工具轮和无推理证据的终态纯文本放行。
   requestRetry:
     enabled: true
     maxAttempts: 6
@@ -370,19 +372,35 @@ qualityGuard:
     autoDisable: true
     accountCooldown: 12h
     idleAccountCooldown: 15m
+    # 可选自动恢复探测；仅在配置专用 Client Key 后启用。
+    recovery:
+      enabled: false
+      interval: 30m
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s
 ```
 
-`requestRetry` 在网关请求路径上生效，与 sidecar 探测/隔离相互独立，默认只对 Build 启用。Web 和 Console 不进入这条 Build 专用质量策略，因此正常流式请求不受影响。Build 思考模型在可见输出达到 `minOutputTokens` 且全程无流式 reasoning 时**不发给用户**；只有可安全重放的无状态请求才会排除账号重试。TUI 续聊（`previous_response_id`）和 hosted tools 仍会进入 hold 检测，但质量拦截不会把账号绑定状态或有副作用的工具跨账号重放，最终按 `onExhausted` 返回 `503 quality_degraded` 或放出当前响应。`autoDisable: true` 会在首次确认缺 thinking 或吞吐降智（soft/hard/burst）时直接禁用账号；空响应或短 hold 仍走 idle cooldown，不会自动停用。管理页面的“自动停用降智账号”控制 `autoDisable`，关闭后恢复 YAML 中 `requestRetry.enabled` 的原有策略。上下文压缩、图片、视频和 ForcedEgress 探针不受影响。
+`requestRetry` 在网关请求路径上生效，与 sidecar 探测/隔离相互独立。上面的示例显式开启；内置默认值和 `config.example.yaml` 均将 `enabled`、`autoDisable` 设为关闭。任一开关开启后都会启用请求内质量检测与重试。仅首轮请求进行检查；多轮请求直接放行，不执行流式 hold 或响应体检查，因为 Grok 4.7 在多轮 agent 上下文中即使账号健康也不会流式发送 reasoning。首轮流终止前，质量检测器只会等待，不会因 dump 或缺推理判据提前 Withhold；检测到真实 reasoning delta 时可直接 Deliver。到达 hold deadline 后，工具轮和无推理证据的响应放行；有推理证据却没有明文 reasoning 的响应，在可见输出达到阈值或命中 dump 检测时才 Withhold。首轮纯文本终态若没有推理证据，视为模型主动选择不思考：无加密证据，且（协议提供 usage 时）推理 token 为零，就会放行。非流式 Responses 和 Chat 也进行检查；超过 8 MiB 的响应体直接放行、不做检查。非流式 Messages 仅在客户端明确请求 thinking 时检查。流式 Messages 未请求 thinking 时，网关会向 Build 请求 concise reasoning summary 并包含 `reasoning.encrypted_content`（明确禁用 thinking 时除外），再用内部 SSE 注释识别证据和真实推理，不增加可见 thinking block；响应交付前会剥离注释。`autoDisable: true` 会在首次确认缺 thinking 或吞吐降智（soft/hard/burst）时直接禁用账号。管理页面的“自动停用降智账号”控制 `autoDisable`，关闭后恢复 YAML 中 `requestRetry.enabled` 的原有策略。全部仍无推理则按 `onExhausted` 返回 `503 quality_degraded` 或放出最后一枪。上下文压缩同时豁免缺 thinking 和输出速度的账号惩罚。不处理图/视频、stored response 钉账号和 ForcedEgress 探针。
+
+可选的 `requestRetry.recovery` 仅复测因两种缺 thinking 标记而被冷却或停用的 Build 账号。设置 `enabled: true` 并提供专用 `clientKeyId`；未配置 Key 时恢复 worker 会停止并记录 warning。单账号复测间隔不短于 `interval`；连续 `passes` 次 Responses 探测确认真实推理后才恢复账号。其他账号错误不计作失败探测。
+
+`requestRetry.switchProbe` 会在多轮请求转发到近期未验证的 Build 账号前，先发起一次简短的首轮 Responses 探测；客户端多轮请求本身仍跳过常规质量 hold/响应体检查。探测观察到真实 reasoning delta 后，会在 `verifiedTTL` 内视为已验证；探测错误不会惩罚账号，实际请求仍会照常转发。`enabled` 默认开启，验证缓存默认保留 30 分钟，探测超时默认 45 秒。它仍受请求路径质量检测总开关约束，因此内置默认关闭 `enabled` 和 `autoDisable` 时不会发起探测。
 
 ```bash
-docker compose up -d --build
+docker compose --profile quality-guard up -d --build
 ```
 
 曾使用预览版 `clientKeyID` 配置的现有部署可以直接升级：该字段会被兼容读取但不再使用，可安全删除；原来手工创建的探测 Key 不会被程序擅自删除。
 
-后续修改该配置时，执行 `docker compose restart grok2api egress-quality-guard` 使基础配置重新加载；管理页面中的策略调整仍支持热加载。
+后续修改该配置时，执行 `docker compose --profile quality-guard restart grok2api egress-quality-guard` 使基础配置重新加载；管理页面中的策略调整仍支持热加载。
 
-sidecar 只从主程序获得权限受限的内部凭据，不保存或使用管理员密码。启用自动隔离前请先阅读上面的详细说明。
+普通的 `docker compose up -d` 不会启动守护程序，也不会产生主动探测流量。sidecar 只从主程序获得权限受限的内部凭据，不保存或使用管理员密码。启用自动隔离前请先阅读上面的详细说明。
 
 Resin 用户名支持 `{account}`：
 
@@ -471,7 +489,7 @@ docker network inspect grok2api_default \
 - `routing.segmentedSelectorEnabled`：默认对至少 3000 个可用账号的大号池启用，限制动态并发读取规模，同时保留额度/等级优先级、会话粘性、完整选号回退与原子门禁。
 - `routing.autoAssignMaxNodeShare` / `routing.autoAssignMaxMigrationShare`：可选的大号池保护。`0`（默认）保持历史行为：不健康节点上的 auto 账号会一次性迁走，容量/再均衡仍最多 200 次。仅在隔离一个节点会把大量账号压到最后几个健康出口时，才设为 `0.05`–`1`。环境变量 `GROK2API_AUTO_ASSIGN_MAX_NODE_SHARE` 与 `GROK2API_AUTO_ASSIGN_MAX_MIGRATION_SHARE` 可覆盖 YAML。
 - Build 响应头超时和精确匹配的 403 失效规则支持热加载。
-- “同步最新版本”可应用已验证的 Grok Build 客户端版本和 User-Agent。
+- “同步最新版本”会填入网关当前版本已验证的 [Unified Grok Build CLI](https://docs.grok.com/build/whats-new) 版本和 User-Agent，保存后生效。升级网关不会覆盖已有设置。
 
 ## 生产检查
 

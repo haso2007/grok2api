@@ -67,6 +67,7 @@ type streamConverter struct {
 	thinkingIndex          int
 	thinkingItemID         string
 	chatReasoningMark      bool
+	reasoningDeltaMarked   bool
 	nextIndex              int
 	tools                  map[string]streamTool
 	webSearch              []webSearchCall
@@ -613,7 +614,7 @@ func mergeResponseItem(base, update responseItem) responseItem {
 }
 
 func (c *streamConverter) reasoningOutputEnabled() bool {
-	return c.operation == OperationChat || (c.operation == OperationMessages && c.options.AnthropicThinking)
+	return c.operation == OperationChat || c.operation == OperationMessages
 }
 
 func (c *streamConverter) ensureReasoningState(itemID string) (string, *reasoningStreamState) {

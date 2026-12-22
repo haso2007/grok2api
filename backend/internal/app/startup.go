@@ -11,25 +11,25 @@ import (
 	auditapp "github.com/chenyme/grok2api/backend/internal/application/audit"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	webprovider "github.com/chenyme/grok2api/backend/internal/infra/provider/web"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 	httpserver "github.com/chenyme/grok2api/backend/internal/transport/http"
 )
 
 const (
-	startupRecoveryBudget          = 20 * time.Second
-	startupCriticalWindow          = 2 * time.Minute
-	startupCriticalLimit           = 100
-	statsigWarmupInterval          = 15 * time.Minute
-	webQuotaStaleAfter             = 30 * time.Minute
-	webQuotaCatchupEvery           = 30 * time.Minute
-	consoleUsageMigrationEvery     = 24 * time.Hour
-	consoleUsageMigrationRetry     = 5 * time.Minute
-	consoleUsageMigrationBatchSize = 10
-	consoleQuotaStaleAfter         = 6 * time.Hour
-	consoleQuotaCatchupEvery       = time.Minute
-	consoleQuotaCatchupBatch       = 10
-	modelCatalogStaleAfter         = 24 * time.Hour
-	modelCatalogCatchupEvery       = 6 * time.Hour
+	startupRecoveryBudget      = 20 * time.Second
+	startupCriticalWindow      = 2 * time.Minute
+	startupCriticalLimit       = 100
+	statsigWarmupInterval      = 15 * time.Minute
+	webQuotaStaleAfter         = 30 * time.Minute
+	webQuotaCatchupEvery       = 30 * time.Minute
+	consoleUsageMigrationEvery = 24 * time.Hour
+	consoleUsageMigrationRetry = 5 * time.Minute
+	consoleQuotaStaleAfter     = 6 * time.Hour
+	consoleQuotaCatchupEvery   = time.Minute
+	consoleQuotaCatchupBatch   = 10
+	modelCatalogStaleAfter     = 24 * time.Hour
+	modelCatalogCatchupEvery   = 6 * time.Hour
 )
 
 type startupReport struct {
@@ -372,7 +372,11 @@ func (a *Application) runStatsigWarmup(ctx context.Context) {
 			}
 		}
 		if err != nil && ctx.Err() == nil {
-			a.logger.Warn("web_statsig_warmup_failed", "error", err)
+			if webprovider.IsStatsigMetaMissing(err) {
+				a.logger.Debug("web_statsig_warmup_failed", "error", err)
+			} else {
+				a.logger.Warn("web_statsig_warmup_failed", "error", err)
+			}
 			a.startup.setStatsig("unavailable", "预热失败，将由请求按需重试", 0)
 		}
 		resetTimer(timer, statsigWarmupInterval)
@@ -425,33 +429,22 @@ func (a *Application) runWebQuotaCatchup(ctx context.Context) {
 func (a *Application) runConsoleUsageMigration(ctx context.Context) {
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
-	var afterID uint64
-	var cycleSucceeded, cycleFailed int
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
-		succeeded, failed, nextAfterID, hasMore, err := a.accounts.SyncIncompleteConsoleQuotasBatch(ctx, afterID, consoleUsageMigrationBatchSize)
-		cycleSucceeded += succeeded
-		cycleFailed += failed
+		succeeded, failed, err := a.accounts.SyncIncompleteConsoleQuotas(ctx)
 		nextRun := consoleUsageMigrationEvery
 		if err != nil && ctx.Err() == nil {
 			a.logger.Warn("console_usage_migration_failed", "succeeded", succeeded, "failed", failed, "error", err)
 			nextRun = consoleUsageMigrationRetry
-		} else if hasMore {
-			afterID = nextAfterID
+		} else if failed > 0 {
+			a.logger.Warn("console_usage_migration_incomplete", "succeeded", succeeded, "failed", failed)
 			nextRun = consoleUsageMigrationRetry
-		} else {
-			afterID = 0
-			if cycleFailed > 0 {
-				a.logger.Warn("console_usage_migration_incomplete", "succeeded", cycleSucceeded, "failed", cycleFailed)
-				nextRun = consoleUsageMigrationRetry
-			} else if cycleSucceeded > 0 {
-				a.logger.Info("console_usage_migration_completed", "succeeded", cycleSucceeded, "failed", cycleFailed)
-			}
-			cycleSucceeded, cycleFailed = 0, 0
+		} else if succeeded > 0 {
+			a.logger.Info("console_usage_migration_completed", "succeeded", succeeded, "failed", failed)
 		}
 		resetTimer(timer, nextRun)
 	}

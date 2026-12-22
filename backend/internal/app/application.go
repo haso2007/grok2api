@@ -216,7 +216,6 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	}, cipher)
 	cliAdapter.SetLogger(logger)
 	cliAdapter.SetEgress(egressManager)
-	cliAdapter.SetOAuthPool(infraegress.NewOAuthPool(egressRepo, cipher))
 	cliAdapter.SetVideoUploadIssuer(mediaService)
 	reasoningReplay := reasoningreplay.New(reasoningReplayStore, reasoningreplay.Config{
 		Enabled: cfg.Routing.ReasoningReplayEnabled,
@@ -315,10 +314,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	egressService.ConfigureAutoAssignBounds(cfg.Routing.AutoAssignMaxNodeShare, cfg.Routing.AutoAssignMaxMigrationShare)
 	egressService.SetClearanceManager(egressManager)
 	egressService.SetNodeProber(egressManager)
-	egressService.SetBuildOAuthProber(infraegress.ProbeAuthXAI)
 	egressService.SetOperationsConfigInvalidator(egressManager)
 	egressManager.SetFailureProber(egressService.TestNode)
 	clientKeyService := clientkeyapp.NewService(clientKeyRepo, rateLimiter, concurrency, cfg.ClientKeyDefaults.RPMLimit, cfg.ClientKeyDefaults.MaxConcurrent, cipher)
+	clientKeyService.SetQualityRecoveryKeyID(cfg.QualityGuard.RequestRetry.Recovery.ClientKeyID)
 	qualityGuardIdentity, err := clientKeyService.EnsureQualityGuardIdentity(ctx, cfg.QualityGuard.Enabled)
 	if err != nil {
 		if runtimeStore != nil {
@@ -336,11 +335,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		return nil, err
 	}
 	auditService := auditapp.NewService(auditRepo, logger, cfg.Audit.BufferSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Value())
+	auditService.SetQualityRecoveryKeyID(cfg.QualityGuard.RequestRetry.Recovery.ClientKeyID)
 	auditService.UpdateWriterConfig(cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Value(), cfg.Audit.CommitDelay.Value())
 	auditService.UpdateLedgerConfig(auditLedgerConfig(cfg.Audit))
 	auditService.SetCommitObserver(clientKeyService.CompleteBillingBatch)
 	auditService.SetDropObserver(clientKeyService.ReleaseBillingProtectionBatch)
 	dashboardService := dashboardapp.NewService(dashboardRepo)
+	dashboardService.SetQualityRecoveryKeyID(cfg.QualityGuard.RequestRetry.Recovery.ClientKeyID)
 	selector := gateway.NewSelector(accountRepo, concurrency, sticky, providers, cfg.Routing.StickyTTL.Value(), cfg.Routing.CooldownBase.Value(), cfg.Routing.CooldownMax.Value(), cfg.Routing.CapacityWait.Value())
 	selector.SetLogger(logger)
 	selector.UpdatePreferFreeBuild(cfg.Routing.PreferFreeBuild)
@@ -422,6 +423,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		auditService.UpdateWriterConfig(next.Audit.BatchSize, next.Audit.FlushInterval.Value(), next.Audit.CommitDelay.Value())
 		auditService.UpdateLedgerConfig(auditLedgerConfig(next.Audit))
 		clientKeyService.UpdateDefaults(next.ClientKeyDefaults.RPMLimit, next.ClientKeyDefaults.MaxConcurrent)
+		qualityRecoveryKeyID := next.QualityGuard.RequestRetry.Recovery.ClientKeyID
+		clientKeyService.SetQualityRecoveryKeyID(qualityRecoveryKeyID)
+		auditService.SetQualityRecoveryKeyID(qualityRecoveryKeyID)
+		dashboardService.SetQualityRecoveryKeyID(qualityRecoveryKeyID)
 		accountService.UpdateAutoCleanConfig(accountAutoCleanConfig(next.Accounts))
 	})
 	updateService := updatecheckapp.NewService(buildinfo.CurrentVersion(), nil)
@@ -475,8 +480,7 @@ func webProviderConfig(cfg config.Config) webprovider.Config {
 func clearanceConfig(cfg config.Config) infraegress.ClearanceConfig {
 	return infraegress.ClearanceConfig{
 		Mode: cfg.Provider.Web.ClearanceMode, FlareSolverrURL: cfg.Provider.Web.FlareSolverrURL,
-		TargetURL: cfg.Provider.Web.BaseURL, ConsoleTargetURL: cfg.Provider.Console.BaseURL,
-		Timeout:         cfg.Provider.Web.ClearanceTimeout.Value(),
+		TargetURL: cfg.Provider.Web.BaseURL, Timeout: cfg.Provider.Web.ClearanceTimeout.Value(),
 		RefreshInterval: cfg.Provider.Web.ClearanceRefresh.Value(),
 	}
 }
@@ -517,6 +521,16 @@ func qualityRetryRuntime(value config.QualityGuardConfig) gateway.QualityRetryRu
 		HardTPS:                         value.HardTPS,
 		MinGenerationMS:                 value.MinimumGenerationWindow.Value().Milliseconds(),
 		FailClosed:                      value.FailClosed,
+		Recovery: gateway.QualityRecoveryRuntime{
+			Enabled: retry.Recovery.Enabled, Interval: retry.Recovery.Interval.Value(),
+			MaxInterval: retry.Recovery.MaxInterval.Value(),
+			Passes:      retry.Recovery.Passes, Batch: retry.Recovery.Batch,
+			ClientKeyID: retry.Recovery.ClientKeyID, Model: retry.Recovery.Model,
+		},
+		SwitchProbe: gateway.QualitySwitchProbeRuntime{
+			Enabled: retry.SwitchProbe.Enabled, VerifiedTTL: retry.SwitchProbe.VerifiedTTL.Value(),
+			Timeout: retry.SwitchProbe.Timeout.Value(),
+		},
 	}
 }
 
@@ -624,6 +638,10 @@ func (a *Application) Run(ctx context.Context) error {
 	})
 	startBackground("quota_recovery", func(taskCtx context.Context) error {
 		a.quotaRecovery.Run(taskCtx)
+		return nil
+	})
+	startBackground("quality_request_recovery", func(taskCtx context.Context) error {
+		a.gateway.RunQualityRecovery(taskCtx)
 		return nil
 	})
 	startBackground("quota_refresh", func(taskCtx context.Context) error {

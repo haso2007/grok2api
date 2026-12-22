@@ -62,23 +62,3 @@ func TestGenerationWindowMSFallsBackOnlyWithReasoningEvidence(t *testing.T) {
 		t.Fatalf("tail at least 1s keeps after-first-token window: %d", got)
 	}
 }
-
-func TestUnreliableGenerationWindow(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name         string
-		firstTokenMS int64
-		durationMS   int64
-		want         bool
-	}{
-		{name: "late token tiny tail", firstTokenMS: 6129, durationMS: 6151, want: true},
-		{name: "normal stream", firstTokenMS: 1000, durationMS: 6000, want: false},
-		{name: "tail at floor", firstTokenMS: 5000, durationMS: 6000, want: false},
-		{name: "first token at duration", firstTokenMS: 6000, durationMS: 6000, want: false},
-	}
-	for _, test := range tests {
-		if got := UnreliableGenerationWindow(test.firstTokenMS, test.durationMS); got != test.want {
-			t.Fatalf("%s: UnreliableGenerationWindow(%d, %d) = %v, want %v", test.name, test.firstTokenMS, test.durationMS, got, test.want)
-		}
-	}
-}

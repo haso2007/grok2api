@@ -110,6 +110,31 @@ func TestDashboardRepositorySnapshot(t *testing.T) {
 	if activityRequests != 3 {
 		t.Fatalf("activity buckets = %#v", snapshot.ActivityBuckets)
 	}
+
+	excludedWindow := testDashboardWindow(boundaries)
+	excludedWindow.ExcludeClientKeyIDs = []uint64{1}
+	excluded, err := NewDashboardRepository(database).Snapshot(ctx, excludedWindow, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excluded.Usage.Requests != 0 || excluded.Resources != snapshot.Resources || len(excluded.Providers) != 0 {
+		t.Fatalf("excluded snapshot = %#v; resources = %#v, want unchanged %#v", excluded, excluded.Resources, snapshot.Resources)
+	}
+	for _, bucket := range excluded.Buckets {
+		if bucket.Requests != 0 {
+			t.Fatalf("excluded request remains in trend buckets: %#v", excluded.Buckets)
+		}
+	}
+	for _, bucket := range excluded.ActivityBuckets {
+		if bucket.Requests != 0 {
+			t.Fatalf("excluded request remains in activity buckets: %#v", excluded.ActivityBuckets)
+		}
+	}
+	for _, model := range excluded.TopModels {
+		if model.Requests != 0 {
+			t.Fatalf("excluded request remains in top models: %#v", excluded.TopModels)
+		}
+	}
 }
 
 func TestDashboardRepositoryCounts2xxWithErrorAsFailure(t *testing.T) {

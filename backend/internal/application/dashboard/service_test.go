@@ -74,6 +74,34 @@ func TestGetCachesRepeatedAggregate(t *testing.T) {
 	}
 }
 
+func TestGetPassesQualityRecoveryKeyAndUsesItInCacheKey(t *testing.T) {
+	repository := &dashboardRepositoryStub{}
+	service := NewService(repository)
+	service.now = func() time.Time { return time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC) }
+	service.SetQualityRecoveryKeyID(7033)
+
+	if _, err := service.Get(context.Background(), "24h", "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.window.ExcludeClientKeyIDs) != 1 || repository.window.ExcludeClientKeyIDs[0] != 7033 {
+		t.Fatalf("snapshot window = %#v", repository.window)
+	}
+	service.SetQualityRecoveryKeyID(7034)
+	if _, err := service.Get(context.Background(), "24h", "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if repository.calls != 2 || len(repository.window.ExcludeClientKeyIDs) != 1 || repository.window.ExcludeClientKeyIDs[0] != 7034 {
+		t.Fatalf("snapshot cache ignored changed recovery key: calls=%d window=%#v", repository.calls, repository.window)
+	}
+	service.SetQualityRecoveryKeyID(0)
+	if _, err := service.Get(context.Background(), "24h", "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if repository.calls != 3 || len(repository.window.ExcludeClientKeyIDs) != 0 {
+		t.Fatalf("zero recovery key was not applied: calls=%d window=%#v", repository.calls, repository.window)
+	}
+}
+
 func TestRefreshBypassesAggregateCache(t *testing.T) {
 	repository := &dashboardRepositoryStub{}
 	service := NewService(repository)

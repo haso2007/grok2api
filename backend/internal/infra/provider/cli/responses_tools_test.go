@@ -300,17 +300,17 @@ func TestNormalizeResponsesRequestRemovesNullableFunctionParameterRoot(t *testin
 	}
 }
 
-func TestNormalizeResponsesRequestSimplifiesNullableNonObjectFunctionRoot(t *testing.T) {
-	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
+func TestNormalizeResponsesRequestRejectsNullableNonObjectFunctionRoot(t *testing.T) {
+	_, _, err := normalizeResponsesRequest([]byte(`{
 		"model":"public","input":"hello",
 		"tools":[{"type":"function","name":"invalid","parameters":{
 			"anyOf":[{"type":"string"},{"type":"null"}]
 		}}]
 	}`), "grok-4.5")
-	if err != nil {
-		t.Fatal(err)
+	requestErr, ok := err.(*responsesRequestError)
+	if !ok || requestErr.Param != "tools[0].parameters" || requestErr.Code != "invalid_parameter" {
+		t.Fatalf("error = %#v", err)
 	}
-	assertSimplifiedBuildFunctionParameters(t, normalized, compatibility, "invalid")
 }
 
 func TestNormalizeResponsesRequestFiltersNonObjectBranchesInAnyOf(t *testing.T) {
@@ -383,8 +383,8 @@ func TestNormalizeResponsesRequestRemovesNullableLocalRefFunctionRoot(t *testing
 	}
 }
 
-func TestNormalizeResponsesRequestSimplifiesNullableExternalRefFunctionRoot(t *testing.T) {
-	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
+func TestNormalizeResponsesRequestRejectsNullableExternalRefFunctionRoot(t *testing.T) {
+	_, _, err := normalizeResponsesRequest([]byte(`{
 		"model":"public","input":"hello",
 		"tools":[{"type":"function","name":"lookup","parameters":{
 			"anyOf":[
@@ -393,99 +393,9 @@ func TestNormalizeResponsesRequestSimplifiesNullableExternalRefFunctionRoot(t *t
 			]
 		}}]
 	}`), "grok-4.5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertSimplifiedBuildFunctionParameters(t, normalized, compatibility, "lookup")
-}
-
-func TestNormalizeResponsesRequestSimplifiesCodexAppAutomationUpdate(t *testing.T) {
-	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
-		"model":"public","input":"hello",
-		"tools":[{"type":"namespace","name":"codex_app","tools":[{
-			"type":"function","name":"automation_update","strict":true,
-			"parameters":{
-				"oneOf":[{"$ref":"#/$defs/Args"},{"type":"null"}],
-				"$defs":{"Args":{"type":"object","properties":{"title":{"type":"string"}}}}
-			}
-		},{"type":"function","name":"exec_command","strict":true,
-			"parameters":{"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"],"additionalProperties":false}
-		}]}]
-	}`), "grok-4.5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compatibility == nil || !strings.Contains(compatibility.warningHeader(), "function_parameters_simplified_for_build") {
-		t.Fatalf("compatibility = %#v", compatibility)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(normalized, &payload); err != nil {
-		t.Fatal(err)
-	}
-	tools := payload["tools"].([]any)
-	if len(tools) != 2 {
-		t.Fatalf("tools = %#v", tools)
-	}
-	auto := tools[0].(map[string]any)
-	if auto["name"] != "codex_app__automation_update" || auto["strict"] != false {
-		t.Fatalf("automation_update = %#v", auto)
-	}
-	parameters := auto["parameters"].(map[string]any)
-	if parameters["type"] != "object" || parameters["additionalProperties"] != true || parameters["oneOf"] != nil {
-		t.Fatalf("automation_update parameters = %#v", parameters)
-	}
-	if _, exists := parameters["properties"].(map[string]any)["title"]; exists {
-		t.Fatalf("automation_update schema was not replaced: %#v", parameters)
-	}
-	exec := tools[1].(map[string]any)
-	if exec["name"] != "codex_app__exec_command" || exec["strict"] != true {
-		t.Fatalf("exec_command = %#v", exec)
-	}
-	execParameters := exec["parameters"].(map[string]any)
-	if execParameters["additionalProperties"] != false || execParameters["properties"].(map[string]any)["cmd"] == nil {
-		t.Fatalf("exec_command parameters were rewritten: %#v", execParameters)
-	}
-}
-
-func TestNormalizeResponsesRequestKeepsTopLevelAutomationUpdateObjectSchema(t *testing.T) {
-	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
-		"model":"public","input":"hello",
-		"tools":[{"type":"function","name":"automation_update","strict":true,
-			"parameters":{"type":"object","properties":{"cron":{"type":"string"}},"required":["cron"],"additionalProperties":false}}]
-	}`), "grok-4.5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compatibility != nil && strings.Contains(compatibility.warningHeader(), "function_parameters_simplified_for_build") {
-		t.Fatalf("top-level automation_update should not be simplified: %#v", compatibility)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(normalized, &payload); err != nil {
-		t.Fatal(err)
-	}
-	tool := payload["tools"].([]any)[0].(map[string]any)
-	parameters := tool["parameters"].(map[string]any)
-	if tool["strict"] != true || parameters["additionalProperties"] != false || parameters["properties"].(map[string]any)["cron"] == nil {
-		t.Fatalf("top-level automation_update was rewritten: %#v", tool)
-	}
-}
-
-func assertSimplifiedBuildFunctionParameters(t *testing.T, normalized []byte, compatibility *responsesToolCompatibility, wantName string) {
-	t.Helper()
-	if compatibility == nil || !strings.Contains(compatibility.warningHeader(), "function_parameters_simplified_for_build") {
-		t.Fatalf("compatibility = %#v", compatibility)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(normalized, &payload); err != nil {
-		t.Fatal(err)
-	}
-	tool := payload["tools"].([]any)[0].(map[string]any)
-	if tool["name"] != wantName {
-		t.Fatalf("name = %#v, want %q", tool["name"], wantName)
-	}
-	parameters := tool["parameters"].(map[string]any)
-	if parameters["type"] != "object" || parameters["additionalProperties"] != true || parameters["anyOf"] != nil || parameters["oneOf"] != nil {
-		t.Fatalf("upstream parameters = %#v", parameters)
+	requestErr, ok := err.(*responsesRequestError)
+	if !ok || requestErr.Param != "tools[0].parameters" || requestErr.Code != "invalid_parameter" {
+		t.Fatalf("error = %#v", err)
 	}
 }
 
@@ -599,62 +509,5 @@ func TestResponsesCompatibilityRestoresNamespaceAndToolSearchStream(t *testing.T
 		if !strings.Contains(text, expected) {
 			t.Fatalf("流式响应缺少 %s:\n%s", expected, text)
 		}
-	}
-}
-
-func TestNormalizeResponsesRequestTreatsCodexYieldTimeAsInteger(t *testing.T) {
-	normalized, compatibility, err := normalizeResponsesRequest([]byte(`{
-		"model":"public","input":"run",
-		"tools":[{"type":"function","name":"exec_command","parameters":{
-			"type":"object",
-			"properties":{"cmd":{"type":"string"},"yield_time_ms":{"type":"number"}},
-			"required":["cmd"]
-		}}]
-	}`), "grok-4.6")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compatibility == nil || !strings.Contains(compatibility.warningHeader(), "function_parameters_integer_normalized") {
-		t.Fatalf("compatibility = %#v", compatibility)
-	}
-	var payload struct {
-		Tools []map[string]any `json:"tools"`
-	}
-	if err := json.Unmarshal(normalized, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if len(payload.Tools) != 1 {
-		t.Fatalf("tools = %#v", payload.Tools)
-	}
-	parameters, ok := payload.Tools[0]["parameters"].(map[string]any)
-	if !ok {
-		t.Fatalf("parameters = %#v", payload.Tools[0]["parameters"])
-	}
-	properties, ok := parameters["properties"].(map[string]any)
-	if !ok {
-		t.Fatalf("properties = %#v", parameters["properties"])
-	}
-	yield, ok := properties["yield_time_ms"].(map[string]any)
-	if !ok || yield["type"] != "integer" {
-		t.Fatalf("yield_time_ms = %#v", properties["yield_time_ms"])
-	}
-	stream := strings.Join([]string{
-		`event: response.output_item.added`,
-		`data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"exec_command","arguments":""}}`,
-		``,
-		`event: response.function_call_arguments.done`,
-		`data: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"yield_time_ms\":120000.0}"}`,
-		``,
-		`event: response.output_item.done`,
-		`data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"exec_command","arguments":"{\"yield_time_ms\":120000.0}"}}`,
-		``,
-	}, "\n")
-	converted, err := io.ReadAll(compatibility.normalizeResponseStream(io.NopCloser(strings.NewReader(stream))))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(converted)
-	if !strings.Contains(text, `yield_time_ms\":120000`) || strings.Contains(text, "120000.0") {
-		t.Fatalf("stream arguments were not normalized:\n%s", text)
 	}
 }

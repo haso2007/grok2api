@@ -35,6 +35,15 @@ const resources = {
         completedWithFailures: "账号工具执行完成：成功 {{succeeded}}，失败 {{failed}}",
       },
       accountType: { label: "类型", free: "Free", paid: "Super", pending: "待识别", pendingDescription: "账号状态正常，但额度类型尚未识别", auto: "Auto", super: "Super", heavy: "Heavy", console: "Console" },
+      dashboardQuota: {
+        plan: "套餐",
+        weekly: "共享周额度",
+        pending: "待同步",
+        routingPool: "路由账号池",
+        sync: "同步 Dashboard 额度",
+        syncDescription: "读取个人 Dashboard 的套餐与周额度，仅更新展示，不修改原有路由额度。",
+        synced: "个人 Dashboard 额度已同步",
+      },
       accountBulk: {
         convertAllToBuild: "转换为 Build",
         convertAllToBuildTitle: "转换所有 Grok Web 账号？",
@@ -784,11 +793,6 @@ const resources = {
         selectedAccounts: "已选择 {{count}} 个账号",
         selectAccountRequired: "至少选择一个账号",
         noBindableAccounts: "当前来源没有可绑定账号",
-        selectAllVisibleAccounts: "全选本页",
-        clearVisibleAccounts: "取消本页",
-        selectEveryAccount: "全选全部",
-        clearEveryAccount: "取消全部",
-        bindAccountPool: "已选 {{selected}} / 共 {{total}}",
         deleteTitle: "删除模型路由？",
         deleteDescription: "将删除 {{name}} 及其密钥权限关联；如果上游账号仍支持该模型，后续同步会重新创建。",
         batchDeleteTitle: "删除所选 {{count}} 个模型路由？",
@@ -840,8 +844,8 @@ const resources = {
         enabledDescription: "控制该密钥是否允许发起 API 请求。",
         modelAliases: "模型别名",
         modelAliasesDescription: "仅为当前可用且支持多个推理等级的模型生成后缀别名。",
-        modelAliasesBuildSupport: "Grok Build：grok-4.7、grok-4.6 支持 low / medium / high / xhigh；grok-4.5、grok-3-mini、grok-3-mini-fast 支持 low / medium / high。",
-        modelAliasesConsoleSupport: "Grok Console：grok-4.7、grok-4.6 支持 low / medium / high / xhigh；grok-4.3 支持 none / low / medium / high；grok-4.20-0309-reasoning 为固定推理模式，不支持调节 effort；grok-4.20-multi-agent-0309 额外支持 xhigh。",
+        modelAliasesBuildSupport: "Grok Build：grok-4.6 支持 low / medium / high / xhigh；grok-4.5、grok-3-mini、grok-3-mini-fast 支持 low / medium / high。",
+        modelAliasesConsoleSupport: "Grok Console：grok-4.6 支持 low / medium / high / xhigh；grok-4.3 支持 none / low / medium / high；grok-4.20-0309-reasoning 为固定推理模式，不支持调节 effort；grok-4.20-multi-agent-0309 额外支持 xhigh。",
         modelAliasesUnsupported: "Grok Web、图片模型和视频模型不生成推理等级后缀。",
         modelAliasesOn: "已开启：可发现并调用当前模型支持的推理等级别名。",
         modelAliasesOff: "已关闭：不生成动态推理别名；既有 Console 兼容别名不受影响。",
@@ -1357,6 +1361,7 @@ const resources = {
         clientKeySecretUnavailable: "该密钥无法再次读取，请重新创建",
         clientKeyUpdateFailed: "更新密钥失败",
         dashboardLoadFailed: "加载仪表盘数据失败",
+        dashboardQuotaUnavailable: "该账号没有可用的个人 Dashboard 周额度（需关联 SuperGrok 等周额度套餐的 Web 账号）",
         deviceLoginExpired: "设备授权已过期，请重新发起授权",
         deviceLoginFailed: "设备授权失败",
         deviceLoginStartFailed: "发起设备授权失败",
@@ -1424,6 +1429,15 @@ const resources = {
         completedWithFailures: "Account tools completed: {{succeeded}} succeeded, {{failed}} failed",
       },
       accountType: { label: "Type", free: "Free", paid: "Super", pending: "Pending", pendingDescription: "The account is healthy, but its quota type has not been identified yet.", auto: "Auto", super: "Super", heavy: "Heavy", console: "Console" },
+      dashboardQuota: {
+        plan: "Plan",
+        weekly: "Shared weekly quota",
+        pending: "Not synced",
+        routingPool: "Routing pool",
+        sync: "Sync Dashboard quota",
+        syncDescription: "Read the personal Dashboard plan and weekly quota without changing routing limits.",
+        synced: "Personal Dashboard quota synced",
+      },
       accountBulk: {
         convertAllToBuild: "Convert to Build",
         convertAllToBuildTitle: "Convert all Grok Web accounts?",
@@ -1675,8 +1689,8 @@ const resources = {
       accountExport: { countDescription: "Exports accounts in stable order, up to 10,000 per batch.", batchProgress: "Exported {{count}} accounts; the next download is batch {{batch}}.", nextBatch: "Export next batch", batchCompleted: "Exported {{count}} accounts in this batch", completed: "Export complete: {{count}} accounts" },
       dashboard: { title: "Dashboard", subtitle: "Welcome, {{name}}", lastUpdated: "Updated {{time}}", welcome: "Welcome, {{name}}", gatewayOnline: "Gateway healthy", gatewayOffline: "Unavailable", gatewayReady: "The gateway is ready to process API requests.", gatewayNeedsAccount: "Connect an available account to process API requests.", manageAccounts: "Manage accounts", usage: "Usage overview", seeAll: "View audits", activeAccounts: "Available accounts", accountCapacity: "{{total}} accounts · {{rate}}% success", manage: "Manage", tokens: "Total tokens", requests: "Requests", successRate: "Success rate", accountCount: "Accounts", accountDistribution: "Build {{build}} · Web {{web}} · Console {{console}}", requestSuccessRate: "{{rate}}% success", averageRequestCost: "{{cost}} per request", availableSummary: "{{active}} / {{total}} available", requestBreakdown: "{{success}} succeeded · {{failed}} failed", requestQualitySummary: "{{success}}% success · {{failed}} failed", periodSummary: "Current {{period}} range", successSummary: "{{success}} / {{total}} requests succeeded", trend: "Usage trend", trendRequests: "Requests", trendTokens: "Tokens", trendSummary: "{{requests}} requests · {{rate}}% success", resourcesTitle: "Resource availability", availability: "Account availability", unavailableAccounts: "Unavailable accounts", unavailableSummary: "{{unavailable}} / {{total}} unavailable", enabledModels: "Enabled models", modelsAvailableSummary: "{{enabled}} / {{total}} enabled", activeClientKeys: "Available keys", keysAvailableSummary: "{{active}} / {{total}} available", allTimeRequests: "All-time requests", allTimeRequestsSummary: "Since the first recorded request", qualityTitle: "Request quality", successfulRequests: "Successful requests", failedRequests: "Failed requests", topModels: "Top 10 model billing", model: "Model", share: "Call share", noTopModels: "No model calls in this period", noTrendData: "No usage data in this period", billing: "Billing", billingSummary: "Accumulated in the current {{period}} range", inputTokens: "Input", cachedTokens: "Cached", outputTokens: "Output", reasoningTokens: "Reasoning", uncachedInput: "Uncached input", visibleOutput: "Visible output", otherModels: "Other models", providerDistribution: "Provider distribution", providerDetail: "{{rate}}% success · {{tokens}} tokens", providerStripeDetail: "{{provider}} · {{requests}} requests · {{share}}%", providerNoRequests: "No provider requests", activityTitle: "Request activity", lastDays: "Last {{count}} days", activityDay: "{{date}} · {{requests}} requests", activityLess: "Less", activityMore: "More", tokenBreakdown: "Input {{input}} · Cached {{cached}} · Output {{output}} · Reasoning {{reasoning}}", tokenEfficiency: "Cache hit rate {{rate}}%", explore: "Manage resources", accountsProduct: "Upstream accounts", accountsProductDescription: "Manage OAuth credentials, health, quota, and concurrency.", keysProduct: "Client keys", keysProductDescription: "Create downstream API keys and control models, RPM, and concurrency.", modelsProduct: "Model routes", modelsProductDescription: "Manage public model IDs, upstream mappings, and availability.", auditsProduct: "Request audits", auditsProductDescription: "Inspect status, latency, and token usage records.", gatewayFooter: "A lightweight API gateway", learnMore: "View models", unknown: "Unknown" },
       accounts: { title: "Upstream accounts", description: "Manage separate Grok Build OAuth and Grok Web SSO pools, health, concurrency, and quotas.", add: "Connect account", connectAccount: "Connect account", convertToBuild: "Convert to Build", convertToBuildTitle: "Convert Grok Web accounts to Build?", convertToBuildDescription: "Choose the conversion scope for the selected {{count}} Web accounts. Conversion may take a moment.", convertingProgress: "Converting {{completed}} / {{total}}", syncingProgress: "Syncing {{completed}} / {{total}}", conversionCompleted: "Conversion complete: {{created}} created, {{linked}} linked, {{skipped}} skipped, {{failed}} failed", linkedAccountTooltip: "Linked account: {{name}}", syncAll: "Sync all", renewAll: "Renew all", syncAllTitle: "Sync all accounts?", syncAllDescription: "Refresh quota data for every enabled Grok Build account.", syncAllWebDescription: "Refresh real quota data for every enabled Grok Web account.", renewAllTitle: "Renew all accounts?", renewAllDescription: "Refresh every renewable Grok Build credential. Accounts without automatic renewal will be skipped.", search: "Search accounts", deviceLogin: "Device OAuth", importAuth: "Import account files", importSSO: "Import SSO JSON", quickImportSSO: "Quick import SSO", importWebFile: "Import account files", quickImportTitle: "Quick import Grok Web accounts", quickImportDescription: "Paste multiple SSO tokens or upload a TXT file with one token per line. Duplicate entries are ignored.", ssoTokens: "SSO tokens (one per line)", uploadTXT: "Upload TXT", ssoTokenPlaceholder: "sso_token_1\nsso_token_2\nsso=token_3", importAction: "Import", exportAuth: "Export account file", exported: "Account credentials exported", exportTitle: "Export {{provider}} accounts?", exportDescription: "The JSON contains credentials for the current provider and any configured Cloudflare cookies, and can be imported back into this project. Store it only in a trusted location.", exportCount: "Export count", exportCountDescription: "Exports newest accounts first, up to 10,000 per batch.", refreshAllBilling: "Sync all quotas", account: "Account", status: "Status", type: "Type", quota: "Quota", routing: "Routing", credentialExpiry: "Credential expiry", credentialRenewal: "Renewal capability", autoRefresh: "Auto-renewal", noAutoRefresh: "No auto-renewal", buildAccountCount: "Grok Build accounts", webAccountCount: "Grok Web accounts", consoleAccountCount: "Grok Console accounts", abnormalAccountCount: "Abnormal accounts", routableAccountCount: "{{count}} routable", abnormalAccountBreakdown: "Recovering {{recovering}} · Needs attention {{attention}}", riskAccountCount: "Risk {{count}}", riskFilter: "Risk", riskNormal: "Normal", lastUsed: "Last used", createdAt: "Created at", name: "Name", priority: "Priority", maxConcurrent: "Max concurrency", minimumRemaining: "Minimum remaining threshold", routingSummary: "Priority {{priority}} · {{count}} concurrent", minimumRemainingSummary: "Minimum remaining {{value}}", minimumRemainingNotApplicable: "Minimum remaining does not apply to Free", refreshToken: "Refresh credential", refreshBilling: "Sync quota", refreshModeQuota: "Sync quota", quotaNotSynced: "Not synced", quotaResetAt: "Next reset {{time}}", quotaResetUnknown: "The upstream did not return a reset time", webQuotaUsage: "Used {{used}} / {{total}} total · {{remaining}} remaining", webModeQuotaRemaining: "{{mode}} has {{remaining}} calls remaining", webWeeklyQuotaUsage: "Weekly quota {{remaining}}% remaining", paidQuotaDetails: "{{remaining}} credits remaining", imagineQuota: "Imagine quota", imagineQuotaRemaining: "{{remaining}} remaining", imagineQuotaExhausted: "Exhausted, cooling down", imagineModeImagePro: "Image", imagineModeImageEdit: "Image edit", imagineModeVideo: "Video", imagineModeVideo720p: "Video 720p", created: "Account connected", createdWithSyncFailure: "Account connected, but initial quota or model sync failed", updated: "Account updated", updatedWithModelSyncFailure: "Account updated, but model capability sync failed. Run model sync again later.", deleted: "Account deleted", imported: "Import complete: {{created}} created, {{updated}} updated", importedWithSyncFailures: "Import complete: {{created}} created, {{updated}} updated; {{synced}} synced, {{syncFailed}} failed initial sync", billingRefreshed: "Quota synced", authRefreshed: "Credential refreshed", allBillingRefreshed: "Sync complete: {{succeeded}} succeeded, {{failed}} failed", allTokensRefreshed: "Renewal complete: {{succeeded}} succeeded, {{failed}} failed, {{skipped}} skipped", statusDisabled: "Disabled", statusReauthRequired: "Invalid", statusCooldown: "Cooling", statusActive: "Normal", botRisk: "Risk", botRiskTooltip: "Bot risk control.", botRiskTooltipSource1: "Bot risk control (bot_flag_source/bfs=1).", botRiskTooltipSource2: "Bot risk control (bot_flag_source/bfs=2).", nsfwEnabledMark: "NSFW", nsfwEnabledTooltip: "NSFW enabled · {{time}}", agreementFilter: "Account agreements", agreementNsfwEnabled: "NSFW enabled", agreementNsfwDisabled: "NSFW not enabled", agreementTermsAccepted: "Terms accepted", agreementTermsNotAccepted: "Terms not accepted", agreementAllAccepted: "All accepted", agreementAllNotAccepted: "All not accepted", associationFilter: "Account links", associationWebLinked: "Web linked", associationWebUnlinked: "Web not linked", associationBuildLinked: "Build linked", associationBuildUnlinked: "Build not linked", associationConsoleLinked: "Console linked", associationConsoleUnlinked: "Console not linked", associationAllLinked: "All linked", associationAllUnlinked: "All not linked", buildRouteMode: { label: "Upstream endpoint", auto: "Automatic", build: "Build", xai: "XAI", autoDescription: "Selects an upstream based on account tier and risk status.", buildDescription: "Routes all requests to Build with XAI fallback disabled.", xaiDescription: "Routes all inference and video requests to XAI.", xaiUnconfirmedWarning: "This account has not been confirmed for XAI access; the upstream may reject requests." }, buildSuperEntitled: { label: "Mark as Super manually", description: "Use only when automatic tier detection is inaccurate. Enabled accounts sync models with Super access." }, quotaFree: "Free", quotaSuper: "Super", quotaPaid: "Super", quotaUnknown: "Unknown", paidQuotaUsage: "Upstream quota usage", weeklyQuota: "Weekly", consoleWeeklyUsage: "{{remaining}} left this week · {{percent}}% used · shared by chat, image and video", monthlyQuota: "Monthly", weeklyLimit: "Weekly limit {{percent}}% remaining", freeObservedUsage: "{{used}} tokens observed in the last 24 hours", freeEstimatedUsage: "About {{used}} / {{limit}} tokens", freeEstimatedDescription: "Estimated from observed Grok Build Free characteristics; upstream exhaustion data takes precedence", observedRolling: "Free accounts use this proxy's rolling observation and may differ from upstream billing data", upstreamConfirmed: "Exhaustion confirmed by upstream", waitingReset: "Waiting reset", waitingResetUntil: "Waiting for reset · probe after {{time}} on real traffic", paidWaitingResetUntil: "Waiting for reset · check the upstream Billing period after {{time}}", probing: "Probing", probingQuota: "Checking quota recovery with real traffic", paidProbingQuota: "Checking whether the upstream Billing period has recovered", upstreamBilling: "Upstream billing data", deviceTitle: "Connect Grok Build", deviceDescription: "Complete authorization in a new window. This page will check status automatically.", userCode: "Device code", openVerification: "Continue to authorization", waiting: "Waiting for authorization", expiresAt: "Expires {{time}}", deleteTitle: "Delete account?", deleteDescription: "Credentials and quota snapshots will be removed. This cannot be undone.", deleteConfirm: "Delete", linkedDeleteTitle: "Also delete linked accounts?", linkedDeleteSelectAll: "Select all linked", linkedDeleteClearAll: "Clear linked selection", linkedDeleteExtra: "+{{count}}", linkedDeleteExtraPending: "+—", linkedDeleteExtraFailed: "!", linkedDeleteHint: "Only linked accounts are deleted; unlinked accounts remain unchanged.", linkedDeletePreviewFailed: "Failed to load linked counts. Uncheck and retry, or delete later.", batchUpdated: "Selected accounts updated", batchSetConcurrency: "Set concurrency", batchConcurrencyTitle: "Set concurrency for {{count}} selected accounts?", batchConcurrencyDescription: "Sets the number of simultaneous requests per account from 1 to 256. Large pools can start at 1 to reduce per-account pressure.", batchConcurrencyUpdated: "Concurrency updated for selected accounts", batchBillingRefreshed: "Quota sync complete: {{succeeded}} succeeded, {{failed}} failed", batchDeleteTitle: "Delete {{count}} selected accounts?", cleanupAction: "Clean up accounts", cleanupTitle: "Clean up {{provider}} accounts", cleanupDescription: "Delete accounts in the selected states from this provider, including their quota data. Normal accounts are never affected. This cannot be undone.", cleanupCompleted: "Deleted {{deleted}} accounts", deletedWithSkipped: "Deleted {{deleted}} accounts, skipped {{skipped}} groups with active video jobs", cleanupCompletedDetailed: "Deleted {{deleted}} accounts ({{linked}} linked), skipped {{skipped}} groups", cleanupLinkedWarning: "Warning: linked accounts are not limited to the selected states and may include healthy accounts; they will be deleted too.", cleanupPreviewFailed: "Failed to load estimated counts. Adjust selection and retry, or clean up later.", cleanupPreviewTotal: "About {{total}} accounts will be deleted", cleanupStart: "Start cleanup" },
-      models: { title: "Model routes", description: "Configure multiple independent upstream targets for one client-facing model name. Requests remain session-sticky across schedulable targets and avoid unavailable targets automatically. Multiple public names may also target the same upstream model.", sync: "Sync models", search: "Search models", model: "Public model name", publicId: "Public model name", upstream: "Upstream model", provider: "Model source", providerGrokBuild: "Grok Build", providerGrokWeb: "Grok Web", accountSupport: "Supported accounts", lastSyncedAt: "Last synced", capability: "Account model capabilities", supportSummary: "{{supported}} available / {{total}} total", awaitingCapabilitySync: "Awaiting model capability sync", unknownCapability: "Pending sync", partialCapability: "Awaiting remaining accounts", available: "Available", unavailable: "Unavailable", status: "Status", create: "Add model", createTitle: "Add model route", createDescription: "Add a Grok Build route target. Public names are customizable and may be duplicated; targets with the same name form a scheduling pool. Build/ may be retained as part of the public name, while upstream models use the Build/ prefix.", editTitle: "Edit model route", bindAccounts: "Bind specific accounts", boundAccounts: "Bound accounts", bindAccountsDescription: "Route only through selected accounts; when disabled, use synchronized model capabilities.", enabledDescription: "Controls whether this route participates in model discovery and request scheduling.", searchAccounts: "Search account name or ID", selectedAccounts: "{{count}} accounts selected", selectAccountRequired: "Select at least one account", noBindableAccounts: "No accounts from this provider can be bound", selectAllVisibleAccounts: "Select page", clearVisibleAccounts: "Clear page", selectEveryAccount: "Select all", clearEveryAccount: "Clear all", bindAccountPool: "{{selected}} selected / {{total}} total", deleteTitle: "Delete model route?", deleteDescription: "This removes {{name}} and its client-key permissions. A later sync recreates it if upstream accounts still support the model.", batchDeleteTitle: "Delete {{count}} selected model routes?", batchDeleteDescription: "This removes the selected routes and their client-key permissions. Models still supported by upstream accounts are recreated on a later sync.", syncing: "Preparing account capability sync", syncingProgress: "Syncing account capabilities {{completed}} / {{total}}", synced: "Synced {{count}} models", created: "Model route created", updated: "Model route updated", deleted: "Model route deleted", batchDeleted: "Deleted {{count}} model routes", batchUpdated: "Selected models updated" },
-      keys: { title: "Client keys", description: "Control downstream model access, RPM, concurrency, billed usage, and expiration.", search: "Search keys", create: "Create key", name: "Name", prefix: "Key", limits: "Limits", rpmLimit: "RPM limit", concurrencyLimit: "Concurrency limit", rpmShort: "RPM", concurrencyShort: "Concurrency", billingLimit: "Usage limit", models: "Allowed models", status: "Status", statusActive: "Active", statusExpired: "Expired", modelScope: "Model scope", restrictedModels: "Selected models", expires: "Expires", lastUsed: "Last used", rpm: "Requests per minute", maxConcurrent: "Max concurrency", accountScope: "Routing scope", providerScope: "Provider scope", tierScope: "Subscription scope", allProviders: "All providers", allTiers: "All subscriptions", allTiersIncludingUnknown: "All, including unknown", accountScopeDescription: "The model list follows the provider and subscription scope, and routing never falls back outside it. All subscriptions include unknown accounts; Free + Super excludes unknown accounts. Console ignores subscription restrictions.", rpmValue: "{{value}} RPM", concurrentValue: "{{value}} concurrent", unlimited: "Unlimited", billedUsage: "{{value}} billed", billingLimitDescription: "Accumulates billed request audits, preferring upstream-reported cost and otherwise using the official price estimate.", enabledDescription: "Controls whether this key can make API requests.", modelAliases: "Model aliases", modelAliasesDescription: "Suffix aliases are generated only for available models with multiple supported reasoning levels.", modelAliasesBuildSupport: "Grok Build: grok-4.7 and grok-4.6 support low / medium / high / xhigh; grok-4.5, grok-3-mini, and grok-3-mini-fast support low / medium / high.", modelAliasesConsoleSupport: "Grok Console: grok-4.7 and grok-4.6 support low / medium / high / xhigh; grok-4.3 supports none / low / medium / high; grok-4.20-0309-reasoning uses fixed reasoning and does not accept effort controls; grok-4.20-multi-agent-0309 also supports xhigh.", modelAliasesUnsupported: "Grok Web, image models, and video models do not generate reasoning-effort suffixes.", modelAliasesOn: "On: discover and call the reasoning aliases supported by available models.", modelAliasesOff: "Off: dynamic reasoning aliases are disabled; existing Console compatibility aliases remain available.", allModels: "All models", modelSearch: "Search models", selectedModels: "{{count}} models selected", selectModelRequired: "Select at least one model, or switch to All models.", modelsClearedForScopeChange: "The routing scope changed. Select the allowed models again.", neverExpires: "Never expires", selectExpiry: "Select expiration date", clearExpiry: "Clear expiration", expiryTime: "Expiration time", createTitle: "Create client key", editTitle: "Edit client key", secretTitle: "Client key created", secretDescription: "Store this key securely.", secretLabel: "Key", copySecret: "Copy", copySecretTitle: "Copy key", copySecretDescription: "Use the button below to copy your key.", secretReady: "Ready", created: "Client key created", updated: "Client key updated", deleted: "Client key deleted", deleteTitle: "Delete client key?", deleteDescription: "All downstream requests using this key will stop immediately.", batchUpdated: "Selected keys updated", batchDeleteTitle: "Delete {{count}} selected keys?" },
+      models: { title: "Model routes", description: "Configure multiple independent upstream targets for one client-facing model name. Requests remain session-sticky across schedulable targets and avoid unavailable targets automatically. Multiple public names may also target the same upstream model.", sync: "Sync models", search: "Search models", model: "Public model name", publicId: "Public model name", upstream: "Upstream model", provider: "Model source", providerGrokBuild: "Grok Build", providerGrokWeb: "Grok Web", accountSupport: "Supported accounts", lastSyncedAt: "Last synced", capability: "Account model capabilities", supportSummary: "{{supported}} available / {{total}} total", awaitingCapabilitySync: "Awaiting model capability sync", unknownCapability: "Pending sync", partialCapability: "Awaiting remaining accounts", available: "Available", unavailable: "Unavailable", status: "Status", create: "Add model", createTitle: "Add model route", createDescription: "Add a Grok Build route target. Public names are customizable and may be duplicated; targets with the same name form a scheduling pool. Build/ may be retained as part of the public name, while upstream models use the Build/ prefix.", editTitle: "Edit model route", bindAccounts: "Bind specific accounts", boundAccounts: "Bound accounts", bindAccountsDescription: "Route only through selected accounts; when disabled, use synchronized model capabilities.", enabledDescription: "Controls whether this route participates in model discovery and request scheduling.", searchAccounts: "Search account name or ID", selectedAccounts: "{{count}} accounts selected", selectAccountRequired: "Select at least one account", noBindableAccounts: "No accounts from this provider can be bound", deleteTitle: "Delete model route?", deleteDescription: "This removes {{name}} and its client-key permissions. A later sync recreates it if upstream accounts still support the model.", batchDeleteTitle: "Delete {{count}} selected model routes?", batchDeleteDescription: "This removes the selected routes and their client-key permissions. Models still supported by upstream accounts are recreated on a later sync.", syncing: "Preparing account capability sync", syncingProgress: "Syncing account capabilities {{completed}} / {{total}}", synced: "Synced {{count}} models", created: "Model route created", updated: "Model route updated", deleted: "Model route deleted", batchDeleted: "Deleted {{count}} model routes", batchUpdated: "Selected models updated" },
+      keys: { title: "Client keys", description: "Control downstream model access, RPM, concurrency, billed usage, and expiration.", search: "Search keys", create: "Create key", name: "Name", prefix: "Key", limits: "Limits", rpmLimit: "RPM limit", concurrencyLimit: "Concurrency limit", rpmShort: "RPM", concurrencyShort: "Concurrency", billingLimit: "Usage limit", models: "Allowed models", status: "Status", statusActive: "Active", statusExpired: "Expired", modelScope: "Model scope", restrictedModels: "Selected models", expires: "Expires", lastUsed: "Last used", rpm: "Requests per minute", maxConcurrent: "Max concurrency", accountScope: "Routing scope", providerScope: "Provider scope", tierScope: "Subscription scope", allProviders: "All providers", allTiers: "All subscriptions", allTiersIncludingUnknown: "All, including unknown", accountScopeDescription: "The model list follows the provider and subscription scope, and routing never falls back outside it. All subscriptions include unknown accounts; Free + Super excludes unknown accounts. Console ignores subscription restrictions.", rpmValue: "{{value}} RPM", concurrentValue: "{{value}} concurrent", unlimited: "Unlimited", billedUsage: "{{value}} billed", billingLimitDescription: "Accumulates billed request audits, preferring upstream-reported cost and otherwise using the official price estimate.", enabledDescription: "Controls whether this key can make API requests.", modelAliases: "Model aliases", modelAliasesDescription: "Suffix aliases are generated only for available models with multiple supported reasoning levels.", modelAliasesBuildSupport: "Grok Build: grok-4.6 supports low / medium / high / xhigh; grok-4.5, grok-3-mini, and grok-3-mini-fast support low / medium / high.", modelAliasesConsoleSupport: "Grok Console: grok-4.6 supports low / medium / high / xhigh; grok-4.3 supports none / low / medium / high; grok-4.20-0309-reasoning uses fixed reasoning and does not accept effort controls; grok-4.20-multi-agent-0309 also supports xhigh.", modelAliasesUnsupported: "Grok Web, image models, and video models do not generate reasoning-effort suffixes.", modelAliasesOn: "On: discover and call the reasoning aliases supported by available models.", modelAliasesOff: "Off: dynamic reasoning aliases are disabled; existing Console compatibility aliases remain available.", allModels: "All models", modelSearch: "Search models", selectedModels: "{{count}} models selected", selectModelRequired: "Select at least one model, or switch to All models.", modelsClearedForScopeChange: "The routing scope changed. Select the allowed models again.", neverExpires: "Never expires", selectExpiry: "Select expiration date", clearExpiry: "Clear expiration", expiryTime: "Expiration time", createTitle: "Create client key", editTitle: "Edit client key", secretTitle: "Client key created", secretDescription: "Store this key securely.", secretLabel: "Key", copySecret: "Copy", copySecretTitle: "Copy key", copySecretDescription: "Use the button below to copy your key.", secretReady: "Ready", created: "Client key created", updated: "Client key updated", deleted: "Client key deleted", deleteTitle: "Delete client key?", deleteDescription: "All downstream requests using this key will stop immediately.", batchUpdated: "Selected keys updated", batchDeleteTitle: "Delete {{count}} selected keys?" },
       audits: {
         title: "Request audits",
         description: "Successful requests store metadata only. Failed requests retain a redacted and size-limited diagnostic snapshot.",
@@ -2065,6 +2079,7 @@ const resources = {
         clientKeySecretUnavailable: "This key cannot be retrieved again; create a replacement key",
         clientKeyUpdateFailed: "Failed to update the client key",
         dashboardLoadFailed: "Failed to load dashboard data",
+        dashboardQuotaUnavailable: "This account has no available personal Dashboard weekly quota; link a Web account with a weekly plan such as SuperGrok.",
         deviceLoginExpired: "Device authorization expired. Start again.",
         deviceLoginFailed: "Device authorization failed",
         deviceLoginStartFailed: "Failed to start device authorization",
@@ -2299,7 +2314,7 @@ Object.assign(resources["zh-CN"].translation.accounts as unknown as Record<strin
   refreshErrorStatus: "HTTP 状态", refreshErrorCode: "错误码", refreshErrorMessage: "错误信息", refreshErrorResponse: "额外详情",
   egressConfiguration: "代理配置", egressConfigurationTitle: "配置 {{count}} 个账号的代理", egressConfigurationDescription: "选择绑定或解绑所选账号的固定出口代理。",
   bindEgress: "绑定代理", unbindEgress: "解绑代理", unbindEgressDescription: "移除所选账号的固定代理绑定；账号随后按当前出口策略重新参与调度。",
-  bindEgressNode: "代理节点", bindEgressNodes: "代理节点（可多选）", bindEgressSelected: "已选 {{count}} 个节点", bindEgressPerNode: "每个节点绑定账号数", bindEgressAuto: "自动建议每个节点 {{count}} 个；可按需调整。", bindEgressMax: "最大 {{count}} 个", bindEgressEmpty: "请选择代理节点", bindEgressNoNodes: "当前账号池没有可绑定的代理节点", bindEgressNoCapacity: "所选节点没有可用绑定容量", egressBound: "代理已绑定", egressBoundPartial: "代理部分绑定完成：已绑定 {{assigned}} 个，未绑定 {{unassigned}} 个", egressUnbound: "代理已解绑", egressFilter: "代理绑定",
+  bindEgressNode: "代理节点", bindEgressEmpty: "请选择代理节点", bindEgressNoNodes: "当前账号池没有可绑定的代理节点", egressBound: "代理已绑定", egressUnbound: "代理已解绑", egressFilter: "代理绑定",
   egressNodeGroup: "代理出口", egressNodeGroupEmpty: "当前账号池没有匹配的代理出口", egressSourceGroup: "代理来源", egressSourceGroupEmpty: "当前账号池没有匹配的代理来源", egressFilterOptionsSearch: "搜索代理出口或来源", egressFilterOptionsLoadMore: "加载更多代理出口", egressFilterSourcesLoadMore: "加载更多代理来源", egressFilterOptionsLoadFailed: "代理筛选选项加载失败",
 });
 
@@ -2315,7 +2330,7 @@ Object.assign(resources.en.translation.accounts as unknown as Record<string, str
   renewAllDescription: "Refresh every enabled Grok Build account with a refresh credential. Invalid accounts are forced to contact the upstream once; accounts without refresh credentials are skipped.",
   egressConfiguration: "Proxy configuration", egressConfigurationTitle: "Configure proxy for {{count}} accounts", egressConfigurationDescription: "Choose whether to bind or unbind a fixed egress proxy for the selected accounts.",
   bindEgress: "Bind proxy", unbindEgress: "Unbind proxy", unbindEgressDescription: "Remove fixed proxy bindings from the selected accounts. They will return to the current egress routing policy.",
-  bindEgressNode: "Proxy node", bindEgressNodes: "Proxy nodes (multi-select)", bindEgressSelected: "{{count}} nodes selected", bindEgressPerNode: "Accounts per node", bindEgressAuto: "Automatic suggestion: {{count}} per node; adjust as needed.", bindEgressMax: "Maximum {{count}}", bindEgressEmpty: "Select proxy nodes", bindEgressNoNodes: "No compatible proxy nodes are available for this account pool", bindEgressNoCapacity: "The selected nodes have no remaining binding capacity", egressBound: "Proxy bound", egressBoundPartial: "Proxy binding partially completed: {{assigned}} assigned, {{unassigned}} unassigned", egressUnbound: "Proxy unbound", egressFilter: "Proxy binding",
+  bindEgressNode: "Proxy node", bindEgressEmpty: "Select a proxy node", bindEgressNoNodes: "No compatible proxy nodes are available for this account pool", egressBound: "Proxy bound", egressUnbound: "Proxy unbound", egressFilter: "Proxy binding",
   egressNodeGroup: "Proxy egress", egressNodeGroupEmpty: "No matching proxy egress for this account pool", egressSourceGroup: "Proxy source", egressSourceGroupEmpty: "No matching proxy source for this account pool", egressFilterOptionsSearch: "Search proxy egress or source", egressFilterOptionsLoadMore: "Load more proxy egress", egressFilterSourcesLoadMore: "Load more proxy sources", egressFilterOptionsLoadFailed: "Failed to load proxy filter options",
 });
 
@@ -2382,86 +2397,6 @@ Object.assign(resources.en.translation.settings.web as unknown as Record<string,
   clearanceModeHelp: "Maintain Clearance manually, refresh it proactively with FlareSolverr, or solve on demand only after an explicit upstream rejection.",
   clearanceOnDemand: "On demand",
 });
-Object.assign(resources["zh-CN"].translation as unknown as Record<string, unknown>, {
-  buildOAuthProxies: {
-    title: "换票代理",
-    description: "auth.x.ai 换票。空着走 Build 出口。",
-    add: "添加代理",
-    addTitle: "添加换票代理",
-    editTitle: "编辑换票代理",
-    dialogDescription: "填代理地址。",
-    name: "名称",
-    endpoint: "地址",
-    enabled: "启用",
-    enabledHelp: "关闭则跳过",
-    enabledCount: "在用 {{count}} 条",
-    usingBuild: "走 Build 出口",
-    emptyTitle: "暂无换票代理",
-    empty: "走 Build 出口。",
-    saved: "已保存",
-    deleted: "已删除",
-    deleteTitle: "删除？",
-    deleteDescription: "删除 {{name}}",
-    accountBound: "按账号粘性",
-    reveal: "显示完整地址",
-    hide: "隐藏完整地址",
-    revealUnavailable: "先保存再查看",
-    proxyHelp: "用户名可加 {account}。",
-    example: "socks5h://user:pass@host:port",
-    test: "测试",
-    testAll: "测已启用",
-    testing: "在测…",
-    testHint: "最多 30 秒",
-    testNeedURL: "先填地址",
-    testOK: "{{ip}} · {{latency}}ms",
-    testFail: "不通：{{error}}",
-    testAllDone: "测完 {{total}} 条，通 {{healthy}}，不通 {{unhealthy}}",
-    status: "探测",
-    neverTested: "未测",
-    healthy: "通",
-    unhealthy: "不通",
-  },
-});
-Object.assign(resources.en.translation as unknown as Record<string, unknown>, {
-  buildOAuthProxies: {
-    title: "Token-refresh proxies",
-    description: "auth.x.ai refresh. Empty uses the Build pool.",
-    add: "Add proxy",
-    addTitle: "Add refresh proxy",
-    editTitle: "Edit refresh proxy",
-    dialogDescription: "Proxy URL.",
-    name: "Name",
-    endpoint: "Address",
-    enabled: "Enabled",
-    enabledHelp: "Off = skip",
-    enabledCount: "{{count}} in use",
-    usingBuild: "Using Build pool",
-    emptyTitle: "No refresh proxies",
-    empty: "Uses the Build pool.",
-    saved: "Saved",
-    deleted: "Deleted",
-    deleteTitle: "Delete?",
-    deleteDescription: "Delete {{name}}",
-    accountBound: "Sticky per account",
-    reveal: "Show full URL",
-    hide: "Hide full URL",
-    revealUnavailable: "Save first",
-    proxyHelp: "Username may include {account}.",
-    example: "socks5h://user:pass@host:port",
-    test: "Test",
-    testAll: "Test enabled",
-    testing: "Testing…",
-    testHint: "Up to 30s",
-    testNeedURL: "Enter a URL first",
-    testOK: "{{ip}} · {{latency}}ms",
-    testFail: "Failed: {{error}}",
-    testAllDone: "Tested {{total}}: {{healthy}} ok, {{unhealthy}} failed",
-    status: "Probe",
-    neverTested: "Not tested",
-    healthy: "OK",
-    unhealthy: "Failed",
-  },
-});
 function readStoredLanguage(): string | null {
   if (typeof window === "undefined") return null;
   try {
@@ -2479,6 +2414,19 @@ function storeLanguage(language: string): void {
     // Language changes still apply when browser storage is unavailable.
   }
 }
+
+Object.assign(resources["zh-CN"].translation.keys as unknown as Record<string, string>, {
+  qualityRecovery: "自动复测",
+});
+Object.assign(resources.en.translation.keys as unknown as Record<string, string>, {
+  qualityRecovery: "Auto-probe",
+});
+Object.assign(resources["zh-CN"].translation.audits as unknown as Record<string, string>, {
+  qualityRecoveryExcluded: "不含自动复测 {{count}} 次",
+});
+Object.assign(resources.en.translation.audits as unknown as Record<string, string>, {
+  qualityRecoveryExcluded: "Excludes {{count}} automatic recovery requests",
+});
 
 const storedLanguage = readStoredLanguage();
 

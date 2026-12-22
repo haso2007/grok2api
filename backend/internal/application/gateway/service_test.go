@@ -156,86 +156,6 @@ func (r *etagSyncResolver) GetByProviderUpstream(context.Context, account.Provid
 	return modeldomain.Route{}, repository.ErrNotFound
 }
 
-func TestGatewayDeliversCompletedToolResultWithoutQualityRetry(t *testing.T) {
-	ctx := context.Background()
-	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "tool-result-quality.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	if err := database.InitializeSchema(ctx); err != nil {
-		t.Fatal(err)
-	}
-	accountRepo := relational.NewAccountRepository(database)
-	modelRepo := relational.NewModelRepository(database)
-	auditRepo := relational.NewAuditRepository(database)
-	keyRepo := relational.NewClientKeyRepository(database)
-	responseRepo := relational.NewResponseRepository(database)
-	credential, _, err := accountRepo.UpsertByIdentity(ctx, account.Credential{
-		Provider: account.ProviderBuild, Name: "tool-final", SourceKey: "tool-final",
-		EncryptedAccessToken: "access", ExpiresAt: time.Now().Add(time.Hour), Enabled: true,
-		AuthStatus: account.AuthStatusActive, MaxConcurrent: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := modelRepo.UpsertDiscovered(ctx, account.ProviderBuild, []string{"grok-test"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := modelRepo.ReplaceAccountCapabilities(ctx, credential.ID, []string{"grok-test"}, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	clientKey, err := keyRepo.Create(ctx, clientkey.Key{
-		Name: "tool-final-key", Prefix: "tool-final", SecretHash: strings.Repeat("a", 64),
-		EncryptedSecret: "encrypted", Enabled: true, RPMLimit: 120, MaxConcurrent: 4,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapter := &failoverAdapter{
-		reasoningEffort: "xhigh",
-		responseBody: sse(
-			`data: {"type":"response.output_text.delta","delta":"final answer"}`,
-			`data: {"type":"response.completed","response":{"id":"resp-tool-final","usage":{"output_tokens":20,"output_tokens_details":{"reasoning_tokens":0}}}}`,
-		),
-	}
-	registry := provider.NewRegistry(adapter)
-	sticky := memory.NewStickyStore()
-	selector := NewSelector(accountRepo, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
-	service := NewService(
-		modelRepo, auditRepo,
-		accountapp.NewService(accountRepo, auditRepo, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil),
-		clientkeyapp.NewService(nil, nil, nil, 60, 4, nil), registry, selector, responseRepo, 2,
-	)
-	service.UpdateQualityRetry(QualityRetryRuntime{
-		Enabled: true, MaxAttempts: 2, HoldTimeout: time.Second, MinOutputTokens: 8,
-		OnExhausted: qualityRetryFailClosed,
-	})
-	result, err := service.CreateResponse(ctx, Input{
-		RequestID: "tool-final-request", ClientKey: clientKey, PublicModel: "grok-test", Streaming: true,
-		Body: []byte(`{"model":"grok-test","stream":true,"reasoning":{"effort":"xhigh"},"input":[{"type":"function_call_output","call_id":"call_1","output":"done"}]}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(result.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result.Finalize(Usage{Reported: true, OutputTokens: 20}, "resp-tool-final", "")
-	_ = result.Body.Close()
-	if !strings.Contains(string(body), "response.completed") {
-		t.Fatalf("response body = %q", body)
-	}
-	if len(adapter.attempts) != 1 {
-		t.Fatalf("quality retry rotated accounts = %#v", adapter.attempts)
-	}
-	logs, total, err := auditRepo.List(ctx, 0, 10)
-	if err != nil || total != 1 || logs[0].ErrorCode != "" || logs[0].StatusCode != http.StatusOK {
-		t.Fatalf("audit = %#v total=%d err=%v", logs, total, err)
-	}
-}
-
 func TestGatewayFailsOverBeforeReturningBody(t *testing.T) {
 	ctx := context.Background()
 	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "gateway.db"))
@@ -2960,7 +2880,6 @@ type failoverAdapter struct {
 	lastOperation          string
 	reasoningEffort        string
 	forwardedModels        []string
-	responseBody           string
 	resourceStatus         int
 	transportErrorIDs      map[uint64]error
 }
@@ -4154,7 +4073,7 @@ func TestGatewayBarePermissionDeniedRetainsEgressRetryForWebAndConsole(t *testin
 	}
 }
 
-func TestGatewayPreviousResponseIDFailoversAfterFreeQuotaExhaustion(t *testing.T) {
+func TestGatewayPreviousResponseIDDoesNotCrossAccounts(t *testing.T) {
 	ctx := context.Background()
 	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "prev-response-pin.db"))
 	if err != nil {
@@ -4208,7 +4127,7 @@ func TestGatewayPreviousResponseIDFailoversAfterFreeQuotaExhaustion(t *testing.T
 	exhausted := `{"code":"subscription:free-usage-exhausted","error":"tokens (actual/limit): 10/10"}`
 	adapter := &scriptedBuildAdapter{responses: map[uint64][]scriptedBuildResponse{
 		credentials[0].ID: {{status: http.StatusTooManyRequests, body: exhausted, header: http.Header{"X-Should-Retry": {"false"}}}},
-		credentials[1].ID: {{status: http.StatusOK, body: `{"id":"resp-failover"}`}},
+		credentials[1].ID: {{status: http.StatusOK, body: `{"id":"resp-should-not-run"}`}},
 	}}
 	registry := provider.NewRegistry(adapter)
 	sticky := memory.NewStickyStore()
@@ -4216,124 +4135,16 @@ func TestGatewayPreviousResponseIDFailoversAfterFreeQuotaExhaustion(t *testing.T
 	selector := NewSelector(accountRepo, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
 	service := NewService(modelRepo, auditRepo, accountService, clientkeyapp.NewService(nil, nil, nil, 60, 4, nil), registry, selector, responseRepo, 3)
 
-	result, err := service.CreateResponse(ctx, Input{
+	_, err = service.CreateResponse(ctx, Input{
 		RequestID: "req-pin", ClientKey: clientKey, PublicModel: "grok-pin",
 		PreviousResponseID: "resp-pin-root",
 		Body:               []byte(`{"model":"grok-pin","previous_response_id":"resp-pin-root","input":"hello"}`),
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("pinned free-usage exhaustion should fail without cross-account failover")
 	}
-	body, readErr := io.ReadAll(result.Body)
-	result.Body.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if string(body) != `{"id":"resp-failover"}` {
-		t.Fatalf("failover body = %s", body)
-	}
-	if attempts := adapter.Attempts(); len(attempts) != 2 || attempts[0] != credentials[0].ID || attempts[1] != credentials[1].ID {
-		t.Fatalf("free-usage exhaustion should pin A then fail over to B, attempts=%#v", attempts)
-	}
-}
-
-func TestGatewayPreviousResponseIDFailoversWhenPinnedAccountAlreadyExhausted(t *testing.T) {
-	ctx := context.Background()
-	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "prev-response-pin-pre-exhausted.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	if err := database.InitializeSchema(ctx); err != nil {
-		t.Fatal(err)
-	}
-	accountRepo := relational.NewAccountRepository(database)
-	modelRepo := relational.NewModelRepository(database)
-	auditRepo := relational.NewAuditRepository(database)
-	responseRepo := relational.NewResponseRepository(database)
-	keyRepo := relational.NewClientKeyRepository(database)
-
-	credentials := make([]account.Credential, 0, 2)
-	for index, name := range []string{"pin-a", "pin-b"} {
-		credential, _, createErr := accountRepo.UpsertByIdentity(ctx, account.Credential{
-			Provider: account.ProviderBuild, Name: name, SourceKey: name, EncryptedAccessToken: name,
-			ExpiresAt: time.Now().Add(time.Hour), Enabled: true, AuthStatus: account.AuthStatusActive,
-			Priority: 200 - index, MaxConcurrent: 1,
-		})
-		if createErr != nil {
-			t.Fatal(createErr)
-		}
-		credentials = append(credentials, credential)
-	}
-	if err := modelRepo.UpsertDiscovered(ctx, account.ProviderBuild, []string{"grok-pin"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, credential := range credentials {
-		if err := modelRepo.ReplaceAccountCapabilities(ctx, credential.ID, []string{"grok-pin"}, time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clientKey, err := keyRepo.Create(ctx, clientkey.Key{
-		Name: "pin-key", Prefix: "pin", SecretHash: strings.Repeat("4", 64), EncryptedSecret: "encrypted",
-		Enabled: true, RPMLimit: 120, MaxConcurrent: 8,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	if err := responseRepo.Save(ctx, inferencedomain.ResponseOwnership{
-		ResponseID: "resp-pin-root", AccountID: credentials[0].ID, ClientKeyID: clientKey.ID,
-		Provider: account.ProviderBuild, PromptCacheKey: "session-pin", ExpiresAt: now.Add(time.Hour),
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	adapter := &scriptedBuildAdapter{responses: map[uint64][]scriptedBuildResponse{
-		credentials[1].ID: {{status: http.StatusOK, body: `{"id":"resp-pre-exhausted-failover"}`}},
-	}}
-	registry := provider.NewRegistry(adapter)
-	sticky := memory.NewStickyStore()
-	accountService := accountapp.NewService(accountRepo, auditRepo, memory.NewDeviceSessionStore(), sticky, registry, testCipher(t), nil)
-	selector := NewSelector(accountRepo, memory.NewConcurrencyLimiter(), sticky, registry, time.Hour, time.Second, time.Minute)
-	selector.MarkFreeQuotaExhausted(ctx, credentials[0], 10, 10)
-	service := NewService(modelRepo, auditRepo, accountService, clientkeyapp.NewService(nil, nil, nil, 60, 4, nil), registry, selector, responseRepo, 3)
-
-	result, err := service.CreateResponse(ctx, Input{
-		RequestID: "req-pin-pre-exhausted", ClientKey: clientKey, PublicModel: "grok-pin",
-		PreviousResponseID: "resp-pin-root",
-		Body:               []byte(`{"model":"grok-pin","previous_response_id":"resp-pin-root","input":"hello"}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, readErr := io.ReadAll(result.Body)
-	result.Body.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if string(body) != `{"id":"resp-pre-exhausted-failover"}` {
-		t.Fatalf("pre-exhausted failover body = %s", body)
-	}
-	if attempts := adapter.Attempts(); len(attempts) != 1 || attempts[0] != credentials[1].ID {
-		t.Fatalf("already-exhausted pin should skip A and use B, attempts=%#v", attempts)
-	}
-}
-
-func TestPinnedSelectionAllowsPoolFailover(t *testing.T) {
-	if pinnedSelectionAllowsPoolFailover(errors.New("network")) {
-		t.Fatal("generic errors must not unpin")
-	}
-	if pinnedSelectionAllowsPoolFailover(&SelectionUnavailableError{Reason: SelectionPinnedUnavailable}) {
-		t.Fatal("disabled/unavailable pin owner must not unpin")
-	}
-	if !pinnedSelectionAllowsPoolFailover(&SelectionUnavailableError{Reason: SelectionQuotaExhausted}) {
-		t.Fatal("quota exhausted pin miss should unpin")
-	}
-	if !pinnedSelectionAllowsPoolFailover(&SelectionUnavailableError{Reason: SelectionCooling}) {
-		t.Fatal("cooling pin miss should unpin")
-	}
-	if !pinnedSelectionAllowsPoolFailover(&SelectionUnavailableError{Reason: SelectionModelCooling}) {
-		t.Fatal("model cooling pin miss should unpin")
+	if attempts := adapter.Attempts(); len(attempts) != 1 || attempts[0] != credentials[0].ID {
+		t.Fatalf("previous_response_id must stay pinned to account A, attempts=%#v", attempts)
 	}
 }
 
@@ -4981,7 +4792,6 @@ func (a *failoverAdapter) ForwardResponse(_ context.Context, request provider.Re
 	a.lastGrokTurnIndex = request.GrokTurnIndex
 	a.lastOperation = request.Operation
 	resourceStatus := a.resourceStatus
-	responseBody := a.responseBody
 	transportErr := a.transportErrorIDs[request.Credential.ID]
 	a.mu.Unlock()
 	if transportErr != nil {
@@ -4989,9 +4799,6 @@ func (a *failoverAdapter) ForwardResponse(_ context.Context, request provider.Re
 	}
 	status, body := http.StatusOK, "ok"
 	header := make(http.Header)
-	if responseBody != "" {
-		body = responseBody
-	}
 	if request.Method != http.MethodPost && resourceStatus != 0 {
 		status, body = resourceStatus, "missing"
 	} else if request.Credential.ID == a.firstID || a.failureIDs[request.Credential.ID] {

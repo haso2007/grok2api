@@ -152,12 +152,18 @@ type panicAuditRepository struct {
 
 type summaryAuditRepository struct {
 	repository.AuditRepository
-	calls int
+	calls     int
+	lastQuery repository.AuditSummaryQuery
 }
 
-func (r *summaryAuditRepository) Summarize(context.Context, repository.AuditSummaryQuery) (auditdomain.Summary, error) {
+func (r *summaryAuditRepository) Summarize(_ context.Context, query repository.AuditSummaryQuery) (auditdomain.Summary, error) {
 	r.calls++
-	return auditdomain.Summary{Requests: 1, SuccessfulRequests: 1}, nil
+	r.lastQuery = query
+	excluded := int64(0)
+	if len(query.ExcludeClientKeyIDs) > 0 {
+		excluded = 2
+	}
+	return auditdomain.Summary{Requests: 1, SuccessfulRequests: 1, QualityRecoveryExcluded: excluded}, nil
 }
 
 func TestSummaryCachesRepeatedAggregate(t *testing.T) {
@@ -189,6 +195,37 @@ func TestSummaryFreshBypassesAggregateCache(t *testing.T) {
 	}
 	if repo.calls != 2 {
 		t.Fatalf("summary calls = %d", repo.calls)
+	}
+}
+
+func TestSummaryExcludesQualityRecoveryKeyUnlessExplicitlyFiltered(t *testing.T) {
+	repo := &summaryAuditRepository{}
+	service := NewService(repo, slog.Default(), 8, 4, time.Second)
+	service.SetQualityRecoveryKeyID(7033)
+	service.now = func() time.Time { return time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC) }
+
+	result, err := service.Summary(context.Background(), "", "24h", ListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.lastQuery.ExcludeClientKeyIDs) != 1 || repo.lastQuery.ExcludeClientKeyIDs[0] != 7033 || result.QualityRecoveryExcluded != 2 {
+		t.Fatalf("default summary query=%#v result=%#v", repo.lastQuery, result)
+	}
+
+	explicitResult, err := service.Summary(context.Background(), "", "24h", ListFilter{Key: "7033"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.lastQuery.ExcludeClientKeyIDs) != 0 || repo.lastQuery.Filter.Key != "7033" || explicitResult.QualityRecoveryExcluded != 0 {
+		t.Fatalf("explicit-key summary query = %#v result=%#v", repo.lastQuery, explicitResult)
+	}
+
+	service.SetQualityRecoveryKeyID(7034)
+	if _, err := service.Summary(context.Background(), "", "24h", ListFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.calls != 3 || len(repo.lastQuery.ExcludeClientKeyIDs) != 1 || repo.lastQuery.ExcludeClientKeyIDs[0] != 7034 {
+		t.Fatalf("summary cache ignored changed recovery key: calls=%d query=%#v", repo.calls, repo.lastQuery)
 	}
 }
 

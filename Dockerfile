@@ -1,6 +1,6 @@
-ARG NODE_VERSION=26.12.1
-ARG GO_VERSION=1.26.10
-ARG ALPINE_VERSION=3.23
+ARG NODE_VERSION=26.15.0
+ARG GO_VERSION=1.26.12
+ARG ALPINE_VERSION=3.23.8
 
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS frontend-builder
 
@@ -49,7 +49,7 @@ FROM alpine:${ALPINE_VERSION}
 ENV TZ=Asia/Shanghai \
     GROK2API_CONFIG_SOURCE=/run/grok2api/config.yaml
 
-RUN apk add --no-cache 'ca-certificates-bundle>=20261020-r0' ca-certificates su-exec tzdata wget && \
+RUN apk add --no-cache 'ca-certificates-bundle>=20261020-r0' ca-certificates su-exec tzdata && \
     addgroup -S -g 10001 grok2api && \
     adduser -S -D -H -u 10001 -G grok2api grok2api && \
     mkdir -p /app/data /run/grok2api /var/lib/grok2api-quality-guard && \

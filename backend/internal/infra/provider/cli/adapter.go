@@ -106,15 +106,6 @@ func (a *Adapter) SetEgress(manager *infraegress.Manager) {
 	}
 }
 
-func (a *Adapter) SetOAuthPool(pool *infraegress.OAuthPool) {
-	if pool == nil {
-		return
-	}
-	if transport, ok := a.http.Transport.(*egressTransport); ok {
-		transport.oauthPool = pool
-	}
-}
-
 // SetReasoningReplay injects the optional server-side reasoning replay cache.
 func (a *Adapter) SetReasoningReplay(replay *reasoningreplay.ReasoningReplay) {
 	a.replay = replay
@@ -257,6 +248,9 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	var conversationOptions conversation.ResponseOptions
 	cacheRoute := buildPromptCacheRoute{}
 	compactionRequested := false
+	if request.Operation == conversation.OperationMessages && request.NormalizedMetadata != nil {
+		request.NormalizedMetadata.ReasoningDisabled = messagesRequestDisablesReasoning(request.Body)
+	}
 	// Resolve the physical inference plane before normalization so Chat and
 	// Anthropic conversion can use the same scope for capture and restoration.
 	// The scope contains the trusted session seed, model, and plane only; it is
@@ -338,10 +332,10 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		return a.forwardGatewayCompaction(ctx, request, accessToken, body, warnings)
 	}
 	// Explicit mode wins; in auto mode only confirmed Super accounts with bot_flag_source/bfs in {1,2} default to XAI.
-	// Prompt-cache affinity and reasoning replay use separate identities. Native
-	// Responses replay is account-scoped because Build-issued encrypted reasoning
-	// is not portable: another account silently skips thinking instead of 400s.
-	// The Chat/Messages bridge stays scoped to session, model, and physical plane
+	// Prompt-cache affinity and reasoning replay use separate identities. The
+	// native Responses replay remains account-scoped, while the Chat/Messages
+	// bridge is scoped to the client session, model, and physical plane only;
+	// encrypted reasoning is portable across accounts on that plane.
 	replayBaseBody := body
 	body, replayKey := a.applyReasoningReplay(ctx, request, replayBaseBody, base)
 	call := a.doResponseRequest(ctx, request, accessToken, body, base)
@@ -568,10 +562,7 @@ func (a *Adapter) scopedReasoningReplayKey(request provider.ResponseResourceRequ
 	if fallback := a.fallbackBaseURL(); fallback != "" && strings.EqualFold(strings.TrimRight(base, "/"), fallback) {
 		plane = "xai"
 	}
-	// Foreign Build ciphertext is silently skipped by xAI instead of rejected,
-	// so one account's blobs must never reach another account. Losing continuity
-	// after rotation is safe; replaying a foreign blob suppresses thinking
-	digest := sha256.Sum256([]byte(fmt.Sprintf("grok2api:reasoning-replay:v4:%s:%d:%s", seed, request.Credential.ID, plane)))
+	digest := sha256.Sum256([]byte(fmt.Sprintf("grok2api:reasoning-replay:v3:%s:%s", seed, plane)))
 	return hex.EncodeToString(digest[:])
 }
 
@@ -768,17 +759,17 @@ func (a *Adapter) ListModels(ctx context.Context, credential account.Credential)
 	return nil, fmt.Errorf("上游模型接口返回 %d", status)
 }
 
-// NormalizeAccountModelCapabilities normalizes capabilities that the OAuth
-// session contract exposes independently of the account's sparse /models list.
-// Composer is available to Build OAuth sessions independently of the sparse
-// live catalog. Grok 4.6 sessions retain the still-supported Grok 4.5 route for
-// backwards compatibility. Super always includes video 1.5; Free and Unknown
-// remove video 1.5 exactly. BuildAPIFallback is ignored.
+// NormalizeAccountModelCapabilities normalizes capabilities that the Build
+// OAuth session contract exposes independently of its sparse live /models
+// list. Grok 4.6 is still served to Build OAuth sessions, and Grok 4.5 remains
+// available for backwards compatibility. Composer is also available to Build
+// OAuth sessions independently of the catalog. Super always includes video
+// 1.5; Free and Unknown remove video 1.5 exactly. BuildAPIFallback is ignored.
 func (a *Adapter) NormalizeAccountModelCapabilities(models []string, billing *account.Billing, credential account.Credential) []string {
 	super := account.IsBuildSuper(credential, billing)
 	composer := credential.Provider == account.ProviderBuild && credential.AuthType == account.AuthTypeOAuth
-	result := make([]string, 0, len(models)+2)
-	seen := make(map[string]struct{}, len(models)+2)
+	result := make([]string, 0, len(models)+3)
+	seen := make(map[string]struct{}, len(models)+3)
 	hasVideo15 := false
 	hasGrok46 := false
 	for _, model := range models {
@@ -800,6 +791,11 @@ func (a *Adapter) NormalizeAccountModelCapabilities(models []string, billing *ac
 		}
 		seen[model] = struct{}{}
 		result = append(result, model)
+	}
+	if composer && !hasGrok46 {
+		seen[buildGrok46Model] = struct{}{}
+		hasGrok46 = true
+		result = append(result, buildGrok46Model)
 	}
 	if credential.Provider == account.ProviderBuild && hasGrok46 {
 		if _, exists := seen[buildGrok45Model]; !exists {
@@ -941,6 +937,8 @@ func (a *Adapter) listModelsAt(ctx context.Context, credential account.Credentia
 	if err := a.applyHeaders(req, credential, accessToken, "", "", false); err != nil {
 		return nil, 0, err
 	}
+	// The Unified CLI requests authenticated-response handling for model discovery, too.
+	req.Header.Set("x-authenticateresponse", "authenticate-response")
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return nil, 0, err

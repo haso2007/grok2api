@@ -1,9 +1,8 @@
-import type { TFunction } from "i18next";
 import { Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { AccountDTO, BillingDTO, QuotaDTO } from "@/features/accounts/accounts-api";
+import type { BillingDTO, DashboardQuotaDTO, QuotaDTO } from "@/features/accounts/accounts-api";
 import { cn } from "@/shared/lib/cn";
 import { formatDateTime, formatNumber, formatTokenMillions } from "@/shared/lib/format";
 
@@ -101,188 +100,38 @@ function BuildQuota({ quota, billing, locale }: { quota: QuotaDTO; billing?: Bil
   );
 }
 
-const visibleWebQuotaModes = ["auto", "fast", "expert", "heavy"] as const;
+const currencyFormatters = new Map<string, Intl.NumberFormat>();
 
-const imagineQuotaModes = [
-  { mode: "image_pro", labelKey: "imagineModeImagePro" as const },
-  { mode: "image_edit", labelKey: "imagineModeImageEdit" as const },
-  { mode: "video", labelKey: "imagineModeVideo" as const },
-  { mode: "video_720p", labelKey: "imagineModeVideo720p" as const },
-] as const;
-
-function imagineWindowsOf(windows: WebQuotaWindow[]): WebQuotaWindow[] {
-  const known: Set<string> = new Set(imagineQuotaModes.map((item) => item.mode));
-  return windows.filter((window) => known.has(window.mode));
+function formatUSDCents(cents: number, locale: string) {
+  let formatter = currencyFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol" });
+    currencyFormatters.set(locale, formatter);
+  }
+  return formatter.format(cents / 100);
 }
 
-// Console chat, image and video all draw on one weekly included-usage pool
-// measured in cents ($1.00/week on free accounts). The backend mirrors that
-// pool into the three Console modes, so render it once as dollars.
-export function ConsoleQuota({ windows, locale }: { windows: NonNullable<AccountDTO["quotaWindows"]>; locale: string }) {
+export function DashboardQuota({ quota, locale }: { quota?: DashboardQuotaDTO; locale: string }) {
   const { t } = useTranslation();
-  const window = ["console", "console_image", "console_video"]
-    .map((mode) => windows.find((item) => item.mode === mode))
-    .find((item) => item !== undefined);
-  if (!window) return <span className="text-xs text-muted-foreground">{t("accounts.quotaNotSynced")}</span>;
-  const usedCents = Math.max(0, window.total - window.remaining);
-  const percent = Math.max(0, Math.min(100, window.usagePercent));
-  const exhausted = window.remaining <= 0;
-  const dollars = (cents: number) => `$${formatNumber(cents / 100, locale, 2)}`;
+  if (!quota) {
+    return <span className="text-xs text-muted-foreground">{t("dashboardQuota.pending")}</span>;
+  }
+  const percent = quota.budgetCents > 0 ? quota.usedCents / quota.budgetCents * 100 : null;
+  const progress = percent === null ? null : Math.min(100, percent);
+  const percentText = percent === null ? null : `${formatNumber(percent, locale, 1)}%`;
+  const reset = t("accounts.quotaResetAt", { time: formatDateTime(quota.resetAt, locale) });
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button type="button" className="block w-full min-w-0 text-left font-normal">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className={cn("truncate", exhausted ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>{t("accounts.weeklyQuota")}</span>
-            <span className="shrink-0 tabular-nums">{dollars(usedCents)}/{dollars(window.total)}</span>
-          </div>
-          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"><div className={cn("h-full", exhausted ? "bg-amber-500" : "bg-primary")} style={{ width: `${percent}%` }} /></div>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>
-        <div>{t("accounts.consoleWeeklyUsage", { remaining: dollars(window.remaining), percent: formatNumber(percent, locale, 1) })}</div>
-        <div className="text-muted-foreground">{window.resetAt ? t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-export function WebQuota({ windows, locale, tier }: { windows: NonNullable<AccountDTO["quotaWindows"]>; locale: string; tier?: AccountDTO["webTier"] }) {
-  const { t } = useTranslation();
-  if (windows.length === 0) return <span className="text-xs text-muted-foreground">{t("accounts.quotaNotSynced")}</span>;
-  const windowsByMode = new Map(windows.map((window) => [window.mode, window]));
-  const imagineWindows = imagineWindowsOf(windows);
-  const weekly = windowsByMode.get("weekly");
-
-  const mainBlock = (() => {
-    if (weekly) return <WeeklyWebQuota window={weekly} locale={locale} t={t} />;
-    const fast = windowsByMode.get("fast");
-    if (tier === "basic" && fast) return <WebQuotaMode mode="Fast" window={fast} locale={locale} />;
-    return (
-      <div className="grid w-full min-w-0 grid-cols-4 divide-x divide-border/70">
-        {visibleWebQuotaModes.map((mode) => {
-          const window = windowsByMode.get(mode);
-          if (!window) {
-            return <div key={mode} className="min-w-0 px-2 first:pl-0 last:pr-0"><div className="flex items-center justify-between gap-1 text-[11px]"><span className="truncate capitalize text-muted-foreground">{mode}</span><span className="text-muted-foreground">-</span></div><div className="mt-1.5 h-1.5 rounded-full bg-muted" /></div>;
-          }
-          return <WebQuotaMode key={mode} mode={formatWebQuotaMode(mode)} window={window} locale={locale} compact />;
-        })}
+    <div className="grid w-full min-w-0 gap-1 text-[11px]">
+      <div className="flex items-center justify-between gap-2 tabular-nums">
+        <span className="shrink-0 font-medium">{formatUSDCents(quota.usedCents, locale)} / {formatUSDCents(quota.budgetCents, locale)}</span>
+        {percentText ? <span className="text-muted-foreground">{percentText}</span> : null}
       </div>
-    );
-  })();
-
-  if (imagineWindows.length === 0) return mainBlock;
-  return (
-    <div className="grid w-full min-w-0 grid-cols-2 divide-x divide-border/70">
-      <div className="min-w-0 pr-2">{mainBlock}</div>
-      <div className="min-w-0 pl-2">
-        <ImagineQuotaRow windows={imagineWindows} locale={locale} t={t} />
-      </div>
+      {progress !== null ? (
+        <div className="h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={t("dashboardQuota.weekly")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={percentText ?? undefined}>
+          <div className="h-full rounded-full bg-primary" style={{ width: `${progress}%` }} />
+        </div>
+      ) : null}
+      <span className="truncate text-muted-foreground" title={reset}>{reset}</span>
     </div>
   );
-}
-
-type WebQuotaWindow = NonNullable<AccountDTO["quotaWindows"]>[number];
-
-function imagineModeLabel(mode: string, t: TFunction): string {
-  const entry = imagineQuotaModes.find((item) => item.mode === mode);
-  return entry ? t(`accounts.${entry.labelKey}`) : mode;
-}
-
-function ImagineQuotaRow({ windows, locale, t }: { windows: WebQuotaWindow[]; locale: string; t: TFunction }) {
-  const windowsByMode = new Map(windows.map((window) => [window.mode, window]));
-  const columns = imagineQuotaModes.filter((item) => windowsByMode.has(item.mode));
-  if (columns.length === 0) return null;
-  return (
-    <div className="grid w-full min-w-0 divide-x divide-border/70" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
-      {columns.map(({ mode }) => {
-        const window = windowsByMode.get(mode)!;
-        const exhausted = window.remaining <= 0;
-        const hasTotal = window.total > 0;
-        const used = hasTotal ? Math.max(0, window.total - window.remaining) : 0;
-        const percent = hasTotal ? Math.max(0, Math.min(100, used / window.total * 100)) : 0;
-        const label = imagineModeLabel(mode, t);
-        return (
-          <Tooltip key={mode}>
-            <TooltipTrigger asChild>
-              <button type="button" className="block w-full min-w-0 px-2 text-left first:pl-0 last:pr-0">
-                <div className="flex items-center justify-between gap-1 text-[11px]">
-                  <span className={cn("truncate", exhausted ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>{label}</span>
-                  {exhausted ? (
-                    <span className="shrink-0 truncate text-amber-600 dark:text-amber-400">{t("accounts.imagineQuotaExhausted")}</span>
-                  ) : hasTotal ? (
-                    <span className="shrink-0 tabular-nums text-muted-foreground">{formatNumber(window.remaining, locale, 0)}/{formatNumber(window.total, locale, 0)}</span>
-                  ) : (
-                    <span className="shrink-0 tabular-nums text-muted-foreground">{formatNumber(window.remaining, locale, 0)}/-</span>
-                  )}
-                </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                  {exhausted ? <div className="h-full w-full bg-amber-500" /> : hasTotal ? <div className="h-full bg-primary" style={{ width: `${percent}%` }} /> : null}
-                </div>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>
-              <div>{exhausted ? t("accounts.imagineQuotaExhausted") : t("accounts.imagineQuotaRemaining", { remaining: formatNumber(window.remaining, locale, 0) })}</div>
-              <div className="text-muted-foreground">{window.resetAt ? t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div>
-            </TooltipContent>
-          </Tooltip>
-        );
-      })}
-    </div>
-  );
-}
-
-function WeeklyWebQuota({ window, locale, t }: { window: WebQuotaWindow; locale: string; t: TFunction }) {
-  const usedPercent = Math.max(0, Math.min(100, window.usagePercent));
-  const breakdown = (window.breakdown ?? []).filter((item) => item.usagePercent > 0);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button type="button" className="block w-full min-w-0 text-left">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            {breakdown.length > 0 ? <div className="flex min-w-0 items-center gap-2.5 overflow-hidden text-muted-foreground">{breakdown.slice(0, 3).map((item) => <span key={item.productCode} className="flex shrink-0 items-center gap-1"><span className={cn("size-1.5 rounded-full", quotaProductColor(item.productCode))} /><span>{quotaProductLabel(item.productCode, t)}</span><span className="tabular-nums text-foreground">{formatNumber(item.usagePercent, locale, 1)}%</span></span>)}{breakdown.length > 3 ? <span className="shrink-0">+{breakdown.length - 3}</span> : null}</div> : <span className="truncate text-muted-foreground">{t("accounts.weeklyQuota")}</span>}
-            <span className="shrink-0 tabular-nums">{formatNumber(usedPercent, locale, 1)}%</span>
-          </div>
-          <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-muted">{breakdown.length > 0 ? breakdown.map((item) => <div key={item.productCode} className={cn("h-full shrink-0", quotaProductColor(item.productCode))} style={{ width: `${Math.max(0, Math.min(100, item.usagePercent))}%` }} />) : <div className="h-full bg-primary" style={{ width: `${usedPercent}%` }} />}</div>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>
-        <div>{t("accounts.webWeeklyQuotaUsage", { remaining: formatNumber(100 - usedPercent, locale, 1) })}</div>
-        <div className="text-muted-foreground">{window.resetAt ? t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div>
-        {breakdown.length > 0 ? <div className="mt-2 grid gap-1 border-t pt-2">{breakdown.map((item) => <div key={item.productCode} className="flex items-center justify-between gap-4"><span className="flex items-center gap-1.5"><span className={cn("size-2 rounded-full", quotaProductColor(item.productCode))} />{quotaProductLabel(item.productCode, t)}</span><span className="tabular-nums">{formatNumber(item.usagePercent, locale, 1)}%</span></div>)}</div> : null}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function WebQuotaMode({ mode, window, locale, compact = false, recoveryProbe = false }: { mode: string; window: WebQuotaWindow; locale: string; compact?: boolean; recoveryProbe?: boolean }) {
-  const { t } = useTranslation();
-  const used = Math.max(0, window.total - window.remaining);
-  const percent = window.total > 0 ? Math.max(0, Math.min(100, used / window.total * 100)) : 0;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button type="button" className={cn("block w-full min-w-0 text-left", compact && "px-2 first:pl-0 last:pr-0")}>
-          <div className="flex items-center justify-between gap-1 text-[11px]"><span className="truncate text-muted-foreground">{mode}</span><span className="shrink-0 tabular-nums">{formatNumber(used, locale, 0)}/{formatNumber(window.total, locale, 0)}</span></div>
-          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${percent}%` }} /></div>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent><div>{t("accounts.webModeQuotaRemaining", { mode, remaining: formatNumber(window.remaining, locale, 0) })}</div><div className="text-muted-foreground">{window.resetAt ? recoveryProbe ? t("console.recoveryProbeAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div></TooltipContent>
-    </Tooltip>
-  );
-}
-
-function formatWebQuotaMode(mode: string): string {
-  return mode ? mode.charAt(0).toUpperCase() + mode.slice(1) : mode;
-}
-
-function quotaProductLabel(code: number, t: TFunction): string {
-  const keys: Record<number, string> = { 0: "thirdParty", 1: "api", 2: "build", 3: "plugins", 4: "chat", 5: "imagine", 6: "voice" };
-  const key = keys[code];
-  return key ? t(`quotaProducts.${key}`) : t("quotaProducts.unknown", { code });
-}
-
-function quotaProductColor(code: number): string {
-  const colors: Record<number, string> = { 0: "bg-quota-product-0", 1: "bg-quota-product-1", 2: "bg-quota-product-2", 3: "bg-quota-product-3", 4: "bg-quota-product-4", 5: "bg-quota-product-5", 6: "bg-quota-product-6" };
-  return colors[code] ?? "bg-muted-foreground";
 }

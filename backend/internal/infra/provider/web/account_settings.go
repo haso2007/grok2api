@@ -3,11 +3,13 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/browserheaders"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const (
@@ -75,29 +78,44 @@ func (a *Adapter) AcceptTerms(ctx context.Context, credential account.Credential
 	)
 }
 
-// SetBirthDate 设置 Grok Web 账号生日。上游接收 RFC3339 字符串；日期由应用层生成。
+// SetBirthDate 通过 accounts.x.ai gRPC-Web 设置 Grok Web 账号生日。
 func (a *Adapter) SetBirthDate(ctx context.Context, credential account.Credential, birthDate time.Time) error {
-	cfg := a.config()
-	data, err := json.Marshal(map[string]string{
-		"birthDate": birthDate.UTC().Format("2006-01-02") + "T16:00:00.000Z",
-	})
-	if err != nil {
-		return err
+	accountBaseURL := strings.TrimRight(a.accountsBaseURL, "/")
+	if accountBaseURL == "" {
+		accountBaseURL = officialAccountsBaseURL
 	}
-	baseURL := strings.TrimRight(cfg.BaseURL, "/")
-	err = a.runWebAccountSetting(ctx, credential, webAccountSettingRequest{
-		endpoint:    baseURL + "/rest/auth/set-birth-date",
-		body:        data,
-		contentType: "application/json",
-		origin:      baseURL,
-		referer:     baseURL + "/",
-		statsig:     true,
+	err := a.runWebAccountSetting(ctx, credential, webAccountSettingRequest{
+		endpoint:          accountBaseURL + "/auth_mgmt.AuthManagement/SetBirthDate",
+		body:              encodeGRPCBirthDate(birthDate),
+		contentType:       "application/grpc-web+proto",
+		origin:            accountBaseURL,
+		referer:           accountBaseURL + "/",
+		grpcWeb:           true,
+		connectES:         true,
+		withoutCF:         true,
+		requireGRPCStatus: true,
 	})
 	var upstreamErr *webAccountSettingError
 	if errors.As(err, &upstreamErr) && upstreamErr.birthDateAlreadySet {
 		return provider.ErrBirthDateAlreadySet
 	}
 	return err
+}
+
+func encodeGRPCBirthDate(birthDate time.Time) []byte {
+	utcDate := birthDate.UTC()
+	timestamp := time.Date(
+		utcDate.Year(), utcDate.Month(), utcDate.Day(), 16, 0, 0, 0, time.UTC,
+	)
+	timestampMessage := protowire.AppendTag(nil, 1, protowire.VarintType)
+	timestampMessage = protowire.AppendVarint(timestampMessage, uint64(timestamp.Unix()))
+	payload := protowire.AppendTag(nil, 1, protowire.BytesType)
+	payload = protowire.AppendBytes(payload, timestampMessage)
+	frame := make([]byte, 5+len(payload))
+	frame[0] = 0
+	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
+	copy(frame[5:], payload)
+	return frame
 }
 
 // EnableNSFW 将上游内容偏好设置为 always_show_nsfw_content。
@@ -117,16 +135,17 @@ func (a *Adapter) EnableNSFW(ctx context.Context, credential account.Credential)
 }
 
 type webAccountSettingRequest struct {
-	endpoint    string
-	body        []byte
-	contentType string
-	origin      string
-	referer     string
-	grpcWeb     bool
-	connectES   bool
-	statsig     bool
-	clientHints bool
-	withoutCF   bool
+	endpoint          string
+	body              []byte
+	contentType       string
+	origin            string
+	referer           string
+	grpcWeb           bool
+	connectES         bool
+	requireGRPCStatus bool
+	statsig           bool
+	clientHints       bool
+	withoutCF         bool
 }
 
 func (a *Adapter) runWebAccountSetting(ctx context.Context, credential account.Credential, input webAccountSettingRequest) error {
@@ -209,7 +228,7 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 			return newWebAccountSettingError(response.StatusCode, body)
 		}
 		if input.grpcWeb {
-			if err := validateAccountSettingGRPCStatus(response, body); err != nil {
+			if err := validateAccountSettingGRPCStatus(response, body, input.requireGRPCStatus); err != nil {
 				return err
 			}
 		}
@@ -218,20 +237,63 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 	return fmt.Errorf("Grok Web Statsig 刷新后仍被拒绝")
 }
 
-func validateAccountSettingGRPCStatus(response *http.Response, body []byte) error {
-	_, bodyStatus, err := parseGRPCWebFrames(body)
+func validateAccountSettingGRPCStatus(response *http.Response, body []byte, requireGRPCStatus bool) error {
+	_, bodyMetadata, err := parseGRPCWebFrames(body)
 	if err != nil {
 		return fmt.Errorf("解析 Grok Web 账号设置响应: %w", err)
 	}
-	for _, status := range []string{
+	statuses := []string{
 		response.Header.Get("grpc-status"),
 		response.Trailer.Get("grpc-status"),
-		bodyStatus,
-	} {
+		bodyMetadata.status,
+	}
+	messages := []string{
+		response.Header.Get("grpc-message"),
+		response.Trailer.Get("grpc-message"),
+		bodyMetadata.message,
+	}
+	for _, status := range statuses {
+		if strings.TrimSpace(status) == "16" {
+			return provider.ErrUnauthorized
+		}
+	}
+	decodedMessages := make([]string, 0, len(messages))
+	for _, message := range messages {
+		message = strings.TrimSpace(message)
+		if message == "" {
+			continue
+		}
+		if decoded, decodeErr := url.PathUnescape(message); decodeErr == nil {
+			message = decoded
+		}
+		decodedMessages = append(decodedMessages, message)
+	}
+	grpcMessage := strings.Join(decodedMessages, " ")
+	hasGRPCStatus := false
+	for _, status := range statuses {
+		status = strings.TrimSpace(status)
+		if status != "" {
+			hasGRPCStatus = true
+		}
+		if status == "8" && strings.Contains(grpcMessage, webBirthDateLockedMarker) {
+			return &webAccountSettingError{
+				status:              response.StatusCode,
+				body:                grpcMessage,
+				birthDateAlreadySet: true,
+			}
+		}
+	}
+	for _, status := range statuses {
 		status = strings.TrimSpace(status)
 		if status != "" && status != "0" {
+			if grpcMessage != "" {
+				return fmt.Errorf("Grok Web 账号设置 gRPC 状态 %s: %s", status, grpcMessage)
+			}
 			return fmt.Errorf("Grok Web 账号设置 gRPC 状态 %s", status)
 		}
+	}
+	if requireGRPCStatus && !hasGRPCStatus {
+		return fmt.Errorf("Grok Web 账号设置 gRPC 响应缺少 grpc-status")
 	}
 	return nil
 }

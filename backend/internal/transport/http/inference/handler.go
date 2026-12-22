@@ -1711,11 +1711,13 @@ type responseInspector struct {
 const (
 	reasoningStartSSEComment    = ": grok2api-reasoning-start"
 	reasoningEvidenceSSEComment = ": grok2api-reasoning-evidence"
+	reasoningDeltaSSEComment    = ": grok2api-reasoning-delta"
 )
 
 var internalSSEMarkers = [][]byte{
 	[]byte(reasoningStartSSEComment + "\n\n"),
 	[]byte(reasoningEvidenceSSEComment + "\n\n"),
+	[]byte(reasoningDeltaSSEComment + "\n\n"),
 }
 
 func (i *responseInspector) Inspect(chunk []byte) {

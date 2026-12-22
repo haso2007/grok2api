@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableActionCell, TableActionHead, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -52,17 +53,16 @@ import {
   importWebAccounts,
   listAccounts,
   pollDeviceAuthorization,
-  refreshAccountBilling,
-  refreshAccountsQuota,
   resetAccountsQuota,
   resetAllAccountQuota,
+  refreshAccountBilling,
   refreshAccountsTokens,
   refreshAccountToken,
-  refreshAccountQuota,
+  refreshAccountDashboardQuota,
+  refreshAccountsQuota,
   refreshAllAccountBilling,
+  refreshDashboardQuotas,
   refreshAllAccountTokens,
-  refreshAllConsoleAccountQuotas,
-  refreshAllWebAccountQuotas,
   runWebAccountScripts,
   setWebAccountBirthDate,
   startDeviceAuthorization,
@@ -84,13 +84,11 @@ import {
   type WebAccountScriptActions,
   type WebAccountScriptsInput,
   type DeviceSessionDTO,
-  type QuotaDTO,
 } from "@/features/accounts/accounts-api";
-import { AccountQuota, ConsoleQuota, WebQuota } from "@/features/accounts/account-quota";
+import { AccountQuota, DashboardQuota } from "@/features/accounts/account-quota";
 import { AccountNameCell } from "@/features/accounts/account-name-cell";
 import { WebAccountScriptsDialog } from "@/features/accounts/web-account-scripts";
 import { WebAccountSettingsDialogs, WebAccountSettingsMenu, type WebAccountConfirmationTarget } from "@/features/accounts/web-account-settings";
-import { getEgressBindingDefaults, normalizeEgressBindingLimit, planEgressBinding, supportsEgressBindingScope, type BindingNode } from "@/features/accounts/egress-binding";
 import { assignEgressAccounts, listAllEgressNodes, listEgressNodes, listEgressSources, unassignEgressAccounts, type EgressScope } from "@/features/settings/settings-api";
 
 function isAbortError(error: unknown): boolean {
@@ -101,10 +99,22 @@ type WebConversionTarget = "build" | "console";
 type BuildQuotaTask = "sync" | "reset";
 type EgressConfigurationTask = "bind" | "unbind";
 type BuildDetectCounts = Record<BuildDetectItemDTO["outcome"], number>;
-type EgressBindingMutationInput = { ids: string[]; provider: AccountProvider; nodes: BindingNode[]; perNodeLimit: number };
-type EgressBindingMutationResult = { assigned: number; unassigned: number; error?: unknown };
 
 const emptyBuildDetectCounts = (): BuildDetectCounts => ({ ok: 0, invalid: 0, failed: 0 });
+
+function buildQuotaPlanTranslationKey(type: string): string {
+  switch (type) {
+    case "free":
+      return "accountType.free";
+    case "super":
+    case "paid":
+      return "accountType.super";
+    case "heavy":
+      return "accountType.heavy";
+    default:
+      return "accountType.pending";
+  }
+}
 
 const egressFilterNodePageSize = 100;
 const egressFilterSourcePageSize = 100;
@@ -151,8 +161,7 @@ export function AccountsPage() {
   const [batchQuotaTask, setBatchQuotaTask] = useState<BuildQuotaTask>("sync");
   const [egressConfigurationOpen, setEgressConfigurationOpen] = useState(false);
   const [egressConfigurationTask, setEgressConfigurationTask] = useState<EgressConfigurationTask>("bind");
-  const [egressNodeIDs, setEgressNodeIDs] = useState<Set<string>>(() => new Set());
-  const [egressPerNodeLimit, setEgressPerNodeLimit] = useState("");
+  const [egressNodeID, setEgressNodeID] = useState("");
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupStatuses, setCleanupStatuses] = useState<Set<AccountCleanupStatus>>(() => new Set());
   // Cleanup preview + optional linked deletion (independent from the delete dialogs' state).
@@ -494,15 +503,6 @@ export function AccountsPage() {
     toast.success(t("accounts.deleted"));
   };
 
-  const billingMutation = useMutation({
-    mutationFn: refreshAccountBilling,
-    onSuccess: () => {
-      invalidateAccountData();
-      toast.success(t("accounts.billingRefreshed"));
-    },
-    onError: showError,
-  });
-
   const tokenMutation = useMutation({
     mutationFn: refreshAccountToken,
     onSuccess: () => {
@@ -522,12 +522,17 @@ export function AccountsPage() {
   });
 
   const quotaMutation = useMutation({
-    mutationFn: refreshAccountQuota,
-    onSuccess: () => {
-      invalidateAccountData();
-      toast.success(t("accounts.billingRefreshed"));
-    },
+    mutationFn: refreshAccountDashboardQuota,
+    onSuccess: () => toast.success(t("dashboardQuota.synced")),
     onError: showError,
+    onSettled: invalidateAccountData,
+  });
+
+  const billingMutation = useMutation({
+    mutationFn: refreshAccountBilling,
+    onSuccess: () => toast.success(t("accounts.billingRefreshed")),
+    onError: showError,
+    onSettled: invalidateAccountData,
   });
 
   const webConfirmationMutation = useMutation({
@@ -569,9 +574,10 @@ export function AccountsPage() {
       const controller = new AbortController();
       quotaSyncAbortRef.current = controller;
       setQuotaSyncProgress(null);
-      if (targetProvider === "grok_web") return refreshAllWebAccountQuotas(setQuotaSyncProgress, controller.signal);
-      if (targetProvider === "grok_console") return refreshAllConsoleAccountQuotas(setQuotaSyncProgress, controller.signal);
-      return refreshAllAccountBilling(setQuotaSyncProgress, controller.signal);
+      if (targetProvider === "grok_build") {
+        return refreshAllAccountBilling(setQuotaSyncProgress, controller.signal);
+      }
+      return refreshDashboardQuotas(targetProvider, undefined, setQuotaSyncProgress, controller.signal);
     },
     onSuccess: (result) => {
       setSyncAllOpen(false);
@@ -749,15 +755,17 @@ export function AccountsPage() {
     onError: showError,
   });
 
-  const batchBillingMutation = useMutation({
-    mutationFn: () => refreshAccountsQuota([...selected], provider),
+  const batchDashboardQuotaMutation = useMutation({
+    mutationFn: () => provider === "grok_build"
+      ? refreshAccountsQuota([...selected], provider)
+      : refreshDashboardQuotas(provider, [...selected]),
     onSuccess: (result) => {
       clearSelection();
       setBatchQuotaTaskOpen(false);
-      invalidateAccountData();
       toast.success(t("accounts.batchBillingRefreshed", result));
     },
     onError: showError,
+    onSettled: invalidateAccountData,
   });
 
   const appendDetectItem = useCallback((item: BuildDetectItemDTO) => {
@@ -862,35 +870,16 @@ export function AccountsPage() {
   });
 
   const bindEgressMutation = useMutation({
-    mutationFn: async (input: EgressBindingMutationInput): Promise<EgressBindingMutationResult> => {
-      const plan = planEgressBinding(input.ids, input.nodes, input.perNodeLimit);
-      if (plan.assignments.length === 0) {
-        throw new Error(t("accounts.bindEgressNoCapacity"));
-      }
-      let assigned = 0;
-      for (const assignment of plan.assignments) {
-        try {
-          const result = await assignEgressAccounts(assignment.nodeID, input.provider, assignment.accountIDs);
-          assigned += result.assigned;
-        } catch (error) {
-          return { assigned, unassigned: input.ids.length - assigned, error };
-        }
-      }
-      return { assigned, unassigned: input.ids.length - assigned };
+    mutationFn: () => {
+      if (!egressNodeID) throw new Error(t("accounts.bindEgressEmpty"));
+      return assignEgressAccounts(egressNodeID, provider, [...selected]);
     },
-    onSuccess: (result) => {
+    onSuccess: () => {
       clearSelection();
       setEgressConfigurationOpen(false);
       invalidateAccountData();
       void queryClient.invalidateQueries({ queryKey: ["egress-nodes"] });
-      if (result.error) {
-        const detail = result.error instanceof Error ? `: ${result.error.message}` : "";
-        toast.warning(`${t("accounts.egressBoundPartial", { assigned: result.assigned, unassigned: result.unassigned })}${detail}`);
-      } else if (result.unassigned > 0) {
-        toast.warning(t("accounts.egressBoundPartial", { assigned: result.assigned, unassigned: result.unassigned }));
-      } else {
-        toast.success(t("accounts.egressBound"));
-      }
+      toast.success(t("accounts.egressBound"));
     },
     onError: showError,
   });
@@ -1188,16 +1177,6 @@ export function AccountsPage() {
     });
   }
 
-  function toggleEgressNode(id: string, checked: boolean): void {
-    setEgressNodeIDs((current) => {
-      const next = new Set(current);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-    setEgressPerNodeLimit("");
-  }
-
   function changeSort(field: string, initialOrder: SortOrder): void {
     setSort((current) => nextTableSort(current, field, initialOrder));
     setPage(1);
@@ -1236,15 +1215,7 @@ export function AccountsPage() {
   }
   const providerAccountTotal = provider === "grok_build" ? buildSummary.total : provider === "grok_web" ? webSummary.total : consoleSummary.total;
   const hasProviderAccounts = providerAccountTotal > 0 || (result?.total ?? 0) > 0;
-  const bindableEgressNodes = (egressNodesQuery.data?.items ?? []).filter((node) => node.enabled && node.proxyConfigured && supportsEgressBindingScope(node.scope, provider));
-  const selectedEgressNodes = bindableEgressNodes.filter((node) => egressNodeIDs.has(node.id));
-  const egressBindingDefaults = getEgressBindingDefaults(selected.size, selectedEgressNodes);
-  const parsedEgressPerNodeLimit = Number(egressPerNodeLimit);
-  const egressBindingPerNodeLimit = Number.isInteger(parsedEgressPerNodeLimit) && parsedEgressPerNodeLimit > 0
-    ? Math.min(parsedEgressPerNodeLimit, egressBindingDefaults.maxPerNode)
-    : egressBindingDefaults.defaultPerNode;
-  const normalizedEgressPerNodeLimit = normalizeEgressBindingLimit(egressPerNodeLimit, egressBindingDefaults.maxPerNode);
-  const egressBindingInputValue = normalizedEgressPerNodeLimit || (egressBindingDefaults.defaultPerNode > 0 ? String(egressBindingDefaults.defaultPerNode) : "");
+  const bindableEgressNodes = (egressNodesQuery.data?.items ?? []).filter((node) => node.enabled && node.proxyConfigured && scopeSupportsAccountProvider(node.scope, provider));
   const egressFilterSearchTerm = egressFilterOptionsSearch.trim().toLocaleLowerCase();
   const consoleWebNodePages = provider === "grok_console" ? (egressFilterConsoleWebNodesQuery.data?.pages ?? []) : [];
   const scopedEgressNodes = [...(egressFilterNodesQuery.data?.pages ?? []), ...consoleWebNodePages]
@@ -1303,7 +1274,7 @@ export function AccountsPage() {
     || importMutation.isPending
     || batchUpdateMutation.isPending
     || batchConcurrencyMutation.isPending
-    || batchBillingMutation.isPending
+    || batchDashboardQuotaMutation.isPending
     || detectMutation.isPending
     || batchQuotaResetMutation.isPending
     || batchTokenMutation.isPending
@@ -1394,7 +1365,7 @@ export function AccountsPage() {
                 <Input className="h-8 pl-9 text-xs" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={t("accounts.search")} aria-label={t("accounts.search")} />
               </div>
               <DataTableFilters filters={[
-                ...(provider === "grok_console" ? [] : [{ id: "type", label: t("accountType.label"), value: typeFilter, onChange: (value: string) => { setTypeFilter(value); setPage(1); }, options: provider === "grok_web" ? [
+                ...(provider === "grok_console" ? [] : [{ id: "type", label: t("dashboardQuota.routingPool"), value: typeFilter, onChange: (value: string) => { setTypeFilter(value); setPage(1); }, options: provider === "grok_web" ? [
                   { value: "auto", label: t("accountType.auto") },
                   { value: "basic", label: t("accountType.free") },
                   { value: "super", label: t("accountType.super") },
@@ -1468,8 +1439,7 @@ export function AccountsPage() {
                   setBatchConcurrencyOpen(true);
                 }}>{t("accounts.batchSetConcurrency")}</Button>
                 <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => {
-                  setEgressNodeIDs(new Set());
-                  setEgressPerNodeLimit("");
+                  setEgressNodeID("");
                   setEgressConfigurationTask("bind");
                   setEgressConfigurationOpen(true);
                 }}>{t("accounts.egressConfiguration")}</Button>
@@ -1482,8 +1452,8 @@ export function AccountsPage() {
                     setBatchQuotaTaskOpen(true);
                     return;
                   }
-                  batchBillingMutation.mutate();
-                }}>{t("accountCredential.quotaSyncAction")}</Button>
+                  batchDashboardQuotaMutation.mutate();
+                }}>{t(provider === "grok_build" ? "accountCredential.quotaSyncAction" : "dashboardQuota.sync")}</Button>
                 {provider === "grok_build" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => batchTokenMutation.mutate()}>{t("accountCredential.refreshAction")}</Button> : null}
                 <Button variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={bulkTaskPending} onClick={() => { resetLinkedDeleteState(); setBatchDeleteOpen(true); }}>{t("common.delete")}</Button>
               </div>
@@ -1492,7 +1462,7 @@ export function AccountsPage() {
                 {provider === "grok_web" && hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openWebConversion("all")}>{t("accountConversion.action")}</Button> : null}
                 {provider === "grok_web" && hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => setWebAccountScriptsTargets("all")}>{t("webAccountScripts.action")}</Button> : null}
                 {hasProviderAccounts && provider === "grok_build" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openDetectDialog("all")}>{t("accountCredential.detectAction")}</Button> : null}
-                {hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => { setAllQuotaTask("sync"); setSyncAllOpen(true); }}>{t("accountCredential.quotaSyncAction")}</Button> : null}
+                {hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => { setAllQuotaTask("sync"); setSyncAllOpen(true); }}>{t(provider === "grok_build" ? "accountCredential.quotaSyncAction" : "dashboardQuota.sync")}</Button> : null}
                 {hasProviderAccounts && provider === "grok_build" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => setRenewAllOpen(true)}>{t("accountCredential.refreshAction")}</Button> : null}
                 {hasProviderAccounts ? <Button variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={bulkTaskPending} onClick={() => { resetCleanupState(); setCleanupOpen(true); }}><Trash2 />{t("accounts.cleanupAction")}</Button> : null}
               </div>
@@ -1519,9 +1489,9 @@ export function AccountsPage() {
               <TableRow className="hover:bg-transparent">
                 <TableHead className="px-2"><Checkbox checked={allPageSelected ? true : selectedOnPage.length > 0 ? "indeterminate" : false} onCheckedChange={(checked) => togglePage(checked === true)} aria-label={t("common.selectPage")} /></TableHead>
                 <SortableTableHead field="name" sortBy={sort.field} sortOrder={sort.order} onSort={changeSort}>{t("accounts.account")}</SortableTableHead>
-                <SortableTableHead field="type" sortBy={sort.field} sortOrder={sort.order} align="center" onSort={changeSort} className="whitespace-nowrap">{t("accountType.label")}</SortableTableHead>
+                <TableHead className="text-center whitespace-nowrap">{t("dashboardQuota.plan")}</TableHead>
                 <SortableTableHead field="status" sortBy={sort.field} sortOrder={sort.order} align="center" onSort={changeSort} className="whitespace-nowrap">{t("accounts.status")}</SortableTableHead>
-                <TableHead className={cn("whitespace-nowrap", provider !== "grok_build" && "px-6")}>{t("accounts.quota")}</TableHead>
+                <TableHead className={cn("whitespace-nowrap", provider !== "grok_build" && "px-6")}>{t("dashboardQuota.weekly")}</TableHead>
                 {provider === "grok_build" ? <TableHead className="whitespace-nowrap pl-4">{t("accountCredential.label")}</TableHead> : null}
                 <SortableTableHead field="createdAt" sortBy={sort.field} sortOrder={sort.order} initialOrder="desc" onSort={changeSort} className="whitespace-nowrap">{t("accounts.createdAt")}</SortableTableHead>
                 <TableActionHead />
@@ -1534,13 +1504,20 @@ export function AccountsPage() {
                 items={result?.items ?? []}
                 colSpan={provider === "grok_build" ? 8 : 7}
                 rowHeight={56}
-                renderRow={(account) => (
+                renderRow={(account) => {
+                  const planName = account.dashboardQuota?.planName
+                    ?? (provider === "grok_build" ? t(buildQuotaPlanTranslationKey(account.quota.type)) : undefined);
+                  const canSyncDashboardQuota = account.provider !== "grok_build"
+                    || account.linkedAccounts?.some((linked) => linked.provider === "grok_web");
+                  return (
 	                  <TableRow className="group h-14 [&>td]:py-1.5" key={account.id} data-state={selected.has(account.id) ? "selected" : undefined}>
                     <TableCell className="px-2"><Checkbox checked={selected.has(account.id)} onCheckedChange={(checked) => toggleAccount(account.id, checked === true)} aria-label={t("common.selectItem", { name: account.name })} /></TableCell>
 	                    <TableCell className="min-w-0"><AccountNameCell account={account} /></TableCell>
-                    <TableCell className="text-center whitespace-nowrap">{provider === "grok_web" ? <WebAccountType tier={account.webTier} /> : provider === "grok_console" ? <AccountTypeText label={t("accountType.console")} variant="free" /> : <AccountType quota={account.quota} />}</TableCell>
+                    <TableCell className="text-center"><span className="block truncate text-xs" title={planName}>{planName ?? t("dashboardQuota.pending")}</span></TableCell>
                     <TableCell className="text-center whitespace-nowrap"><AccountStatus account={account} /></TableCell>
-                    <TableCell className={provider === "grok_build" ? undefined : "px-6"}>{provider === "grok_web" ? <WebQuota windows={account.quotaWindows ?? []} locale={i18n.language} tier={account.webTier} /> : provider === "grok_console" ? <ConsoleQuota windows={account.quotaWindows ?? []} locale={i18n.language} /> : <AccountQuota quota={account.quota} billing={account.billing} locale={i18n.language} />}</TableCell>
+                    <TableCell className={provider === "grok_build" ? undefined : "px-6"}>{provider === "grok_build" && !account.dashboardQuota
+                      ? <AccountQuota quota={account.quota} billing={account.billing} locale={i18n.language} />
+                      : <DashboardQuota quota={account.dashboardQuota} locale={i18n.language} />}</TableCell>
                     {provider === "grok_build" ? <TableCell className="whitespace-nowrap pl-4 text-xs">
                       {account.refreshable ? (
                         <Tooltip>
@@ -1564,19 +1541,21 @@ export function AccountsPage() {
                             />
                           ) : null}
                           {provider === "grok_build" ? <DropdownMenuItem onClick={() => tokenMutation.mutate(account.id)}><RotateCw />{t("accounts.refreshToken")}</DropdownMenuItem> : null}
+                          {account.provider === "grok_build" ? <DropdownMenuItem disabled={billingMutation.isPending} onClick={() => billingMutation.mutate(account.id)}><RefreshCw />{t("accounts.refreshBilling")}</DropdownMenuItem> : null}
                           {account.cooldownUntil && new Date(account.cooldownUntil) > new Date() ? (
                             <DropdownMenuItem onClick={() => clearCooldownMutation.mutate(account.id)} disabled={clearCooldownMutation.isPending}>
                               <TimerOff />{t("accounts.clearCooldown")}
                             </DropdownMenuItem>
                           ) : null}
-                          <DropdownMenuItem onClick={() => provider === "grok_build" ? billingMutation.mutate(account.id) : quotaMutation.mutate(account.id)}><RefreshCw />{provider === "grok_build" ? t("accounts.refreshBilling") : t("accounts.refreshModeQuota")}</DropdownMenuItem>
+                          {canSyncDashboardQuota ? <DropdownMenuItem disabled={quotaMutation.isPending} onClick={() => quotaMutation.mutate(account.id)}><RefreshCw />{t("dashboardQuota.sync")}</DropdownMenuItem> : null}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => { resetLinkedDeleteState(); setDeleting(account); }}><Trash2 />{t("common.delete")}</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableActionCell>
                   </TableRow>
-                )}
+                  );
+                }}
               />
             )}
           </Table>
@@ -1611,18 +1590,18 @@ export function AccountsPage() {
       }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t(provider === "grok_build" ? "accountQuotaTask.allTitle" : "accounts.syncAllTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t(provider === "grok_build" ? "accountQuotaTask.allDescription" : provider === "grok_web" ? "accounts.syncAllWebDescription" : "console.syncAllDescription")}</AlertDialogDescription>
+            <AlertDialogTitle>{t(provider === "grok_build" ? "accountQuotaTask.allTitle" : "dashboardQuota.sync")}</AlertDialogTitle>
+            <AlertDialogDescription>{t(provider === "grok_build" ? "accountQuotaTask.allDescription" : "dashboardQuota.syncDescription")}</AlertDialogDescription>
           </AlertDialogHeader>
           {provider === "grok_build" ? (
             <div className="space-y-3">
               <Tabs value={allQuotaTask} onValueChange={(value) => setAllQuotaTask(value as BuildQuotaTask)}>
                 <TabsList className="grid h-10 w-full grid-cols-2 p-1">
-                  <TabsTrigger value="sync" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("accounts.refreshBilling")}</TabsTrigger>
+                  <TabsTrigger value="sync" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("accountCredential.quotaSyncAction")}</TabsTrigger>
                   <TabsTrigger value="reset" className="h-8 font-normal" disabled={quotaSyncMutation.isPending || allQuotaResetMutation.isPending}>{t("accountQuotaReset.action")}</TabsTrigger>
                 </TabsList>
               </Tabs>
-              <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(allQuotaTask === "sync" ? "accounts.syncAllDescription" : "accountQuotaTask.resetAllDescription")}</p>
+              <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(allQuotaTask === "sync" ? "accountQuotaTask.syncDescription" : "accountQuotaTask.resetAllDescription")}</p>
             </div>
           ) : null}
           <AlertDialogFooter>
@@ -2089,7 +2068,7 @@ export function AccountsPage() {
       </AlertDialog>
 
       <AlertDialog open={batchQuotaTaskOpen} onOpenChange={(open) => {
-        if (batchBillingMutation.isPending || batchQuotaResetMutation.isPending) return;
+        if (batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending) return;
         setBatchQuotaTaskOpen(open);
       }}>
         <AlertDialogContent>
@@ -2100,20 +2079,20 @@ export function AccountsPage() {
           <div className="space-y-3">
             <Tabs value={batchQuotaTask} onValueChange={(value) => setBatchQuotaTask(value as BuildQuotaTask)}>
               <TabsList className="grid h-10 w-full grid-cols-2 p-1">
-                <TabsTrigger value="sync" className="h-8 font-normal" disabled={batchBillingMutation.isPending || batchQuotaResetMutation.isPending}>{t("accounts.refreshBilling")}</TabsTrigger>
-                <TabsTrigger value="reset" className="h-8 font-normal" disabled={batchBillingMutation.isPending || batchQuotaResetMutation.isPending}>{t("accountQuotaReset.action")}</TabsTrigger>
+                <TabsTrigger value="sync" className="h-8 font-normal" disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending}>{t("accountCredential.quotaSyncAction")}</TabsTrigger>
+                <TabsTrigger value="reset" className="h-8 font-normal" disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending}>{t("accountQuotaReset.action")}</TabsTrigger>
               </TabsList>
             </Tabs>
             <p className="min-h-10 text-xs leading-5 text-muted-foreground">{t(batchQuotaTask === "sync" ? "accountQuotaTask.syncDescription" : "accountQuotaReset.description")}</p>
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction disabled={batchBillingMutation.isPending || batchQuotaResetMutation.isPending} onClick={(event) => {
+            <AlertDialogAction disabled={batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending} onClick={(event) => {
               event.preventDefault();
               if (batchQuotaTask === "reset") batchQuotaResetMutation.mutate();
-              else batchBillingMutation.mutate();
+              else batchDashboardQuotaMutation.mutate();
             }}>
-              {batchBillingMutation.isPending || batchQuotaResetMutation.isPending ? <Spinner /> : null}
+              {batchDashboardQuotaMutation.isPending || batchQuotaResetMutation.isPending ? <Spinner /> : null}
               {t("accountQuotaTask.execute")}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -2125,11 +2104,10 @@ export function AccountsPage() {
         setEgressConfigurationOpen(open);
         if (!open) {
           setEgressConfigurationTask("bind");
-          setEgressNodeIDs(new Set());
-          setEgressPerNodeLimit("");
+          setEgressNodeID("");
         }
       }}>
-        <DialogContent className="sm:max-w-[520px]">
+        <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{t("accounts.egressConfigurationTitle", { count: selected.size })}</DialogTitle>
             <DialogDescription>{t("accounts.egressConfigurationDescription")}</DialogDescription>
@@ -2148,48 +2126,17 @@ export function AccountsPage() {
                 {!egressNodesQuery.isPending && !egressNodesQuery.isError ? (
                   bindableEgressNodes.length > 0 ? (
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <Label>{t("accounts.bindEgressNodes")}</Label>
-                        <span className="text-xs text-muted-foreground">{t("accounts.bindEgressSelected", { count: selectedEgressNodes.length })}</span>
-                      </div>
-                      <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-1">
-                        {bindableEgressNodes.map((node) => {
-                          const checked = egressNodeIDs.has(node.id);
-                          const remaining = node.accountCapacity > 0 ? Math.max(0, node.accountCapacity - node.assignedAccountCount) : null;
-                          return (
-                            <label key={node.id} className="flex cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 text-sm hover:bg-muted/60">
-                              <Checkbox checked={checked} disabled={bindEgressMutation.isPending} onCheckedChange={(value) => toggleEgressNode(node.id, value === true)} />
-                              <span className="min-w-0 flex-1 truncate">{node.name}</span>
-                              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                                {node.assignedAccountCount}{node.accountCapacity > 0 ? ` / ${node.accountCapacity} (${remaining})` : ` / ${t("settings.egress.unlimited")}`}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {selectedEgressNodes.length > 0 ? (
-                        <div className="space-y-2 rounded-md bg-muted/40 p-3">
-                          <div className="flex items-center justify-between gap-3">
-                            <Label htmlFor="account-egress-per-node">{t("accounts.bindEgressPerNode")}</Label>
-                            <span className="text-xs text-muted-foreground">{t("accounts.bindEgressMax", { count: egressBindingDefaults.maxPerNode })}</span>
-                          </div>
-                          <Input
-                            id="account-egress-per-node"
-                            type="number"
-                            min={egressBindingDefaults.maxPerNode > 0 ? 1 : undefined}
-                            max={egressBindingDefaults.maxPerNode > 0 ? egressBindingDefaults.maxPerNode : undefined}
-                            step={1}
-                            inputMode="numeric"
-                            value={egressBindingInputValue}
-                            disabled={bindEgressMutation.isPending || egressBindingDefaults.maxPerNode < 1}
-                            onChange={(event) => setEgressPerNodeLimit(normalizeEgressBindingLimit(event.target.value, egressBindingDefaults.maxPerNode))}
-                          />
-                          <p className="text-xs leading-5 text-muted-foreground">
-                            {t("accounts.bindEgressAuto", { count: egressBindingDefaults.defaultPerNode })}
-                          </p>
-                          {egressBindingDefaults.maxPerNode < 1 ? <p className="text-xs text-destructive">{t("accounts.bindEgressNoCapacity")}</p> : null}
-                        </div>
-                      ) : <p className="text-xs leading-5 text-muted-foreground">{t("accounts.bindEgressEmpty")}</p>}
+                      <Label htmlFor="account-egress-node">{t("accounts.bindEgressNode")}</Label>
+                      <Select value={egressNodeID} onValueChange={setEgressNodeID} disabled={bindEgressMutation.isPending}>
+                        <SelectTrigger id="account-egress-node"><SelectValue placeholder={t("accounts.bindEgressEmpty")} /></SelectTrigger>
+                        <SelectContent>
+                          {bindableEgressNodes.map((node) => (
+                            <SelectItem key={node.id} value={node.id}>
+                              {node.name} ({node.assignedAccountCount}{node.accountCapacity > 0 ? ` / ${node.accountCapacity}` : ` / ${t("settings.egress.unlimited")}`})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
                   ) : <p className="text-xs leading-5 text-muted-foreground">{t("accounts.bindEgressNoNodes")}</p>
                 ) : null}
@@ -2201,16 +2148,9 @@ export function AccountsPage() {
             <Button
               type="button"
               size="sm"
-              disabled={bindEgressMutation.isPending || unbindEgressMutation.isPending || (egressConfigurationTask === "bind" && (selectedEgressNodes.length === 0 || egressBindingPerNodeLimit < 1 || egressNodesQuery.isPending || egressNodesQuery.isError))}
+              disabled={bindEgressMutation.isPending || unbindEgressMutation.isPending || (egressConfigurationTask === "bind" && (!egressNodeID || egressNodesQuery.isPending || egressNodesQuery.isError))}
               onClick={() => {
-                if (egressConfigurationTask === "bind") {
-                  bindEgressMutation.mutate({
-                    ids: [...selected],
-                    provider,
-                    nodes: selectedEgressNodes.map((node) => ({ id: node.id, accountCapacity: node.accountCapacity, assignedAccountCount: node.assignedAccountCount })),
-                    perNodeLimit: egressBindingPerNodeLimit,
-                  });
-                }
+                if (egressConfigurationTask === "bind") bindEgressMutation.mutate();
                 else unbindEgressMutation.mutate();
               }}
             >
@@ -2399,29 +2339,6 @@ function AccountMetricPanel({ icon, label, value, detail, detailItems, loading, 
   );
 }
 
-function WebAccountType({ tier }: { tier?: AccountDTO["webTier"] }) {
-  const { t } = useTranslation();
-  const label = tier === "basic" ? t("accountType.free") : tier === "super" ? t("accountType.super") : tier === "heavy" ? t("accountType.heavy") : t("accountType.auto");
-  return <AccountTypeText label={label} variant={tier === "basic" ? "free" : "default"} />;
-}
-
-function AccountType({ quota }: { quota: QuotaDTO }) {
-  const { t } = useTranslation();
-  if (quota.type === "unknown") {
-    return <AccountTypeText label={t("accountType.pending")} title={t("accountType.pendingDescription")} variant="muted" />;
-  }
-
-  const isFree = quota.type === "free";
-  const label = isFree ? t("accountType.free") : t("accountType.paid");
-  return <AccountTypeText label={label} variant={isFree ? "free" : "default"} />;
-}
-
-function AccountTypeText({ label, title, variant }: { label: string; title?: string; variant: "default" | "free" | "muted" }) {
-  if (variant === "muted") {
-    return <span title={title ?? label} className="text-xs text-muted-foreground">{label}</span>;
-  }
-  return <span title={title ?? label} className={cn("max-w-32 truncate text-xs font-medium", variant === "free" ? "text-emerald-700 dark:text-emerald-300" : "text-primary")}>{label}</span>;
-}
 
 function AccountStatus({ account }: { account: AccountDTO }) {
   const { t, i18n } = useTranslation();

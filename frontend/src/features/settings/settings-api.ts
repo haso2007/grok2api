@@ -71,21 +71,6 @@ export type EgressProxyProfileListDTO = {
 	total: number;
 };
 
-export type BuildOAuthProxyDTO = {
-	id: string; name: string; enabled: boolean;
-	proxyDisplay?: string; proxyFingerprint?: string;
-	accountBoundProxy: boolean;
-	probeStatus: "unknown" | "healthy" | "unhealthy";
-	lastProbedAt?: string; probeLatencyMs: number; probeStatusCode?: number; probeError?: string; exitIp?: string;
-	createdAt: string; updatedAt: string;
-};
-export type BuildOAuthProbeResultDTO = {
-	status: "unknown" | "healthy" | "unhealthy";
-	testedAt: string; latencyMs: number; statusCode?: number; error?: string; target?: string; exitIp?: string;
-};
-export type BuildOAuthProxyInput = { name: string; proxyURL?: string; enabled?: boolean };
-export type BuildOAuthProxyListDTO = { items: BuildOAuthProxyDTO[] };
-
 export type EgressScope = "grok_build" | "grok_web" | "grok_console" | "grok_web_asset" | "grok_console_asset";
 export type EgressFallbackMode = "none" | "direct" | "fixed";
 export type EgressFallbackConfigDTO = { mode: EgressFallbackMode; nodeId?: string };
@@ -274,22 +259,6 @@ const decodeEgressProxyProfiles = createObjectDecoder<EgressProxyProfileListDTO>
   id: isString, name: isString, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString),
   boundNodeCount: isNumber, createdAt: isString, updatedAt: isString,
 })), page: isNumber, pageSize: isNumber, total: isNumber });
-const decodeBuildOAuthProxy = createObjectDecoder<BuildOAuthProxyDTO>("build oauth proxy", {
-  id: isString, name: isString, enabled: isBoolean, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString),
-  accountBoundProxy: isBoolean, probeStatus: isOneOf("unknown", "healthy", "unhealthy"), lastProbedAt: isOptional(isString),
-  probeLatencyMs: isNumber, probeStatusCode: isOptional(isNumber), probeError: isOptional(isString), exitIp: isOptional(isString),
-  createdAt: isString, updatedAt: isString,
-});
-const decodeBuildOAuthProxies = createObjectDecoder<BuildOAuthProxyListDTO>("build oauth proxies", { items: isArrayOf(hasShape({
-  id: isString, name: isString, enabled: isBoolean, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString),
-  accountBoundProxy: isBoolean, probeStatus: isOneOf("unknown", "healthy", "unhealthy"), lastProbedAt: isOptional(isString),
-  probeLatencyMs: isNumber, probeStatusCode: isOptional(isNumber), probeError: isOptional(isString), exitIp: isOptional(isString),
-  createdAt: isString, updatedAt: isString,
-})) });
-const decodeBuildOAuthProbe = createObjectDecoder<BuildOAuthProbeResultDTO>("build oauth probe", {
-  status: isOneOf("unknown", "healthy", "unhealthy"), testedAt: isString, latencyMs: isNumber,
-  statusCode: isOptional(isNumber), error: isOptional(isString), target: isOptional(isString), exitIp: isOptional(isString),
-});
 type EgressNodeListWireDTO = {
   items: EgressNodeWireDTO[];
   page?: number;
@@ -453,34 +422,6 @@ export function deleteEgressProxyProfile(id: string): Promise<{ deleted: boolean
 
 export function getEgressProxyProfileURL(id: string): Promise<{ proxyURL: string }> {
   return apiRequest(`/api/admin/v1/egress-proxy-profiles/${id}/proxy-url/reveal`, { method: "POST" }, createObjectDecoder<{ proxyURL: string }>("egress proxy profile URL", { proxyURL: isString }));
-}
-
-export function listBuildOAuthProxies(): Promise<BuildOAuthProxyListDTO> {
-  return apiRequest("/api/admin/v1/egress-build-oauth-proxies", {}, decodeBuildOAuthProxies);
-}
-
-export function createBuildOAuthProxy(input: BuildOAuthProxyInput): Promise<BuildOAuthProxyDTO> {
-  return apiRequest("/api/admin/v1/egress-build-oauth-proxies", { method: "POST", body: input }, decodeBuildOAuthProxy);
-}
-
-export function updateBuildOAuthProxy(id: string, input: BuildOAuthProxyInput): Promise<BuildOAuthProxyDTO> {
-  return apiRequest(`/api/admin/v1/egress-build-oauth-proxies/${id}`, { method: "PUT", body: input }, decodeBuildOAuthProxy);
-}
-
-export function deleteBuildOAuthProxy(id: string): Promise<{ deleted: boolean }> {
-  return apiRequest(`/api/admin/v1/egress-build-oauth-proxies/${id}`, { method: "DELETE" }, decodeBooleanResult<{ deleted: boolean }>("deleted"));
-}
-
-export function getBuildOAuthProxyURL(id: string): Promise<{ proxyURL: string }> {
-  return apiRequest(`/api/admin/v1/egress-build-oauth-proxies/${id}/proxy-url/reveal`, { method: "POST" }, createObjectDecoder<{ proxyURL: string }>("build oauth proxy URL", { proxyURL: isString }));
-}
-
-export function testBuildOAuthProxy(id: string): Promise<BuildOAuthProbeResultDTO> {
-  return apiRequest(`/api/admin/v1/egress-build-oauth-proxies/${id}/test`, { method: "POST" }, decodeBuildOAuthProbe);
-}
-
-export function testBuildOAuthProxyURL(proxyURL: string): Promise<BuildOAuthProbeResultDTO> {
-  return apiRequest("/api/admin/v1/egress-build-oauth-proxies/test", { method: "POST", body: { proxyURL } }, decodeBuildOAuthProbe);
 }
 
 export function deleteEgressNode(id: string): Promise<{ deleted: boolean }> {

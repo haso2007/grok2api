@@ -129,6 +129,7 @@ type auditResponse struct {
 	RequestMethod           string                    `json:"requestMethod,omitempty"`
 	RequestPath             string                    `json:"requestPath,omitempty"`
 	RequestHeaders          map[string][]string       `json:"requestHeaders,omitempty"`
+	ConversationID          string                    `json:"conversationId,omitempty"`
 	AttemptCount            int                       `json:"attemptCount"`
 	CreatedAt               time.Time                 `json:"createdAt"`
 }
@@ -271,11 +272,12 @@ func (h *Handler) get(c *gin.Context) {
 }
 
 type summaryResponse struct {
-	Period      string               `json:"period"`
-	GeneratedAt time.Time            `json:"generatedAt"`
-	Range       summaryRangeResponse `json:"range"`
-	Usage       summaryUsageResponse `json:"usage"`
-	Pricing     pricingResponse      `json:"pricing"`
+	Period                  string               `json:"period"`
+	GeneratedAt             time.Time            `json:"generatedAt"`
+	Range                   summaryRangeResponse `json:"range"`
+	Usage                   summaryUsageResponse `json:"usage"`
+	Pricing                 pricingResponse      `json:"pricing"`
+	QualityRecoveryExcluded int64                `json:"qualityRecoveryExcluded"`
 }
 
 type summaryRangeResponse struct {
@@ -326,6 +328,7 @@ func (h *Handler) summary(c *gin.Context) {
 	}
 	response.Success(c, http.StatusOK, summaryResponse{
 		Period: string(result.Period), GeneratedAt: result.GeneratedAt, Range: summaryRangeResponse{Start: result.Start, End: result.End},
+		QualityRecoveryExcluded: result.QualityRecoveryExcluded,
 		Usage: summaryUsageResponse{
 			Requests: result.Usage.Requests, SuccessfulRequests: result.Usage.SuccessfulRequests, FailedRequests: result.Usage.FailedRequests,
 			InputTokens: result.Usage.InputTokens, CachedInputTokens: result.Usage.CachedInputTokens, OutputTokens: result.Usage.OutputTokens,
@@ -495,8 +498,9 @@ func newAuditResponse(value auditdomain.Record) auditResponse {
 		ContextInputTokens: value.ContextInputTokens, ContextOutputTokens: value.ContextOutputTokens,
 		FirstTokenMS: value.FirstTokenMS, OutputTokensPerSecond: auditOutputTokensPerSecond(value), DurationMS: value.DurationMS,
 		ErrorCode: value.ErrorCode, RequestMethod: value.RequestMethod, RequestPath: value.RequestPath, RequestHeaders: value.RequestHeaders,
-		AttemptCount: value.AttemptCount,
-		CreatedAt:    value.CreatedAt,
+		ConversationID: value.ConversationID,
+		AttemptCount:   value.AttemptCount,
+		CreatedAt:      value.CreatedAt,
 	}
 	return result
 }

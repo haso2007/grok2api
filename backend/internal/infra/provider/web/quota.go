@@ -536,12 +536,12 @@ func parseWeeklyCreditsResponse(body []byte, accountID uint64, syncedAt time.Tim
 }
 
 func firstGRPCWebMessage(body []byte) ([]byte, error) {
-	message, grpcStatus, err := parseGRPCWebFrames(body)
+	message, trailers, err := parseGRPCWebFrames(body)
 	if err != nil {
 		return nil, err
 	}
-	if grpcStatus != "" && grpcStatus != "0" {
-		return nil, fmt.Errorf("Grok Web 周额度 gRPC 状态为 %s", grpcStatus)
+	if trailers.status != "" && trailers.status != "0" {
+		return nil, fmt.Errorf("Grok Web 周额度 gRPC 状态为 %s", trailers.status)
 	}
 	if message == nil {
 		return nil, fmt.Errorf("Grok Web 周额度响应缺少消息帧")
@@ -549,24 +549,29 @@ func firstGRPCWebMessage(body []byte) ([]byte, error) {
 	return message, nil
 }
 
-func parseGRPCWebFrames(body []byte) ([]byte, string, error) {
+type grpcWebTrailerMetadata struct {
+	status  string
+	message string
+}
+
+func parseGRPCWebFrames(body []byte) ([]byte, grpcWebTrailerMetadata, error) {
 	var message []byte
-	grpcStatus := ""
+	var trailers grpcWebTrailerMetadata
 	for len(body) > 0 {
 		if len(body) < 5 {
-			return nil, "", fmt.Errorf("gRPC-Web 响应包含不完整帧头")
+			return nil, grpcWebTrailerMetadata{}, fmt.Errorf("gRPC-Web 响应包含不完整帧头")
 		}
 		flag := body[0]
 		length := int(binary.BigEndian.Uint32(body[1:5]))
 		body = body[5:]
 		if length < 0 || length > len(body) {
-			return nil, "", fmt.Errorf("gRPC-Web 帧长度无效")
+			return nil, grpcWebTrailerMetadata{}, fmt.Errorf("gRPC-Web 帧长度无效")
 		}
 		payload := body[:length]
 		body = body[length:]
 		if flag&0x80 == 0 {
 			if flag != 0 {
-				return nil, "", fmt.Errorf("不支持压缩的 gRPC-Web 响应")
+				return nil, grpcWebTrailerMetadata{}, fmt.Errorf("不支持压缩的 gRPC-Web 响应")
 			}
 			if message == nil {
 				message = append([]byte(nil), payload...)
@@ -575,12 +580,19 @@ func parseGRPCWebFrames(body []byte) ([]byte, string, error) {
 		}
 		for _, line := range bytes.Split(payload, []byte{'\n'}) {
 			name, value, ok := bytes.Cut(bytes.TrimSpace(line), []byte{':'})
-			if ok && string(bytes.ToLower(bytes.TrimSpace(name))) == "grpc-status" {
-				grpcStatus = string(bytes.TrimSpace(value))
+			if !ok {
+				continue
+			}
+			value = bytes.TrimSpace(value)
+			switch string(bytes.ToLower(bytes.TrimSpace(name))) {
+			case "grpc-status":
+				trailers.status = string(value)
+			case "grpc-message":
+				trailers.message = string(value)
 			}
 		}
 	}
-	return message, grpcStatus, nil
+	return message, trailers, nil
 }
 
 func protobufMessageField(message []byte, target protowire.Number) ([]byte, error) {

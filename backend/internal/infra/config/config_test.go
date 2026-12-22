@@ -205,6 +205,14 @@ qualityGuard:
   activeInterval: 45m
   requestRetry:
     enabled: true
+    autoDisable: true
+    recovery:
+      enabled: false
+      interval: 45m
+    switchProbe:
+      enabled: false
+      verifiedTTL: 1h
+      timeout: 20s
 `)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -217,19 +225,22 @@ qualityGuard:
 		t.Fatalf("qualityGuard = %#v", value.QualityGuard)
 	}
 	retry := value.QualityGuard.RequestRetry
-	if !retry.Enabled || retry.AutoDisable || retry.MaxAttempts != 6 || retry.HoldTimeout.Value() != 30*time.Second || retry.MinOutputTokens != 8 || retry.OnExhausted != "fail_closed" || retry.AccountCooldown.Value() != 12*time.Hour || retry.IdleAccountCooldown.Value() != 15*time.Minute {
+	if !retry.Enabled || !retry.AutoDisable || retry.MaxAttempts != 6 || retry.HoldTimeout.Value() != 30*time.Second || retry.MinOutputTokens != 8 || retry.OnExhausted != "fail_closed" || retry.AccountCooldown.Value() != 12*time.Hour || retry.IdleAccountCooldown.Value() != 15*time.Minute {
 		t.Fatalf("loaded requestRetry defaults = %#v", retry)
+	}
+	if retry.SwitchProbe.Enabled || retry.SwitchProbe.VerifiedTTL.Value() != time.Hour || retry.SwitchProbe.Timeout.Value() != 20*time.Second {
+		t.Fatalf("loaded switchProbe = %#v", retry.SwitchProbe)
+	}
+	if retry.Recovery.Interval.Value() != 45*time.Minute || retry.Recovery.MaxInterval.Value() != 24*time.Hour {
+		t.Fatalf("loaded recovery defaults = %#v", retry.Recovery)
 	}
 }
 
 func TestDefaultQualityGuardRequestRetryContract(t *testing.T) {
 	t.Parallel()
-	guard := defaultConfig().QualityGuard
-	if !guard.Enabled || guard.Mode != "passive" || guard.HardTPS != 2500 || guard.MinimumHealthyNodes != 1 {
-		t.Fatalf("qualityGuard child defaults = %#v", guard)
-	}
-	got := guard.RequestRetry
-	if !got.Enabled || got.AutoDisable || got.MaxAttempts != 6 || got.HoldTimeout.Value() != 30*time.Second || got.MinOutputTokens != 8 || got.OnExhausted != "fail_closed" || got.AccountCooldown.Value() != 12*time.Hour || got.IdleAccountCooldown.Value() != 15*time.Minute || got.MinEncryptedBytes != 256 || got.EncryptedBytesPerReasoningToken != 4 {
+	got := defaultConfig().QualityGuard.RequestRetry
+	if got.Enabled || got.AutoDisable || got.MaxAttempts != 6 || got.HoldTimeout.Value() != 30*time.Second || got.MinOutputTokens != 8 || got.OnExhausted != "fail_closed" || got.AccountCooldown.Value() != 12*time.Hour || got.IdleAccountCooldown.Value() != 15*time.Minute || got.MinEncryptedBytes != 256 || got.EncryptedBytesPerReasoningToken != 4 || got.Recovery.Enabled || got.Recovery.Interval.Value() != 30*time.Minute || got.Recovery.MaxInterval.Value() != 24*time.Hour || got.Recovery.Passes != 2 || got.Recovery.Batch != 10 || got.Recovery.Model != "grok-4.7" ||
+		!got.SwitchProbe.Enabled || got.SwitchProbe.VerifiedTTL.Value() != 30*time.Minute || got.SwitchProbe.Timeout.Value() != 45*time.Second {
 		t.Fatalf("requestRetry defaults = %#v", got)
 	}
 }
@@ -313,15 +324,15 @@ func TestBuildResponseHeaderTimeoutIsRuntimeOnly(t *testing.T) {
 	}
 }
 
-func TestDefaultGrokBuildClientVersionMatchesLocalBaseline(t *testing.T) {
+func TestDefaultGrokBuildClientFingerprintMatchesUnifiedBaseline(t *testing.T) {
 	build := defaultConfig().Provider.Build
-	if RecommendedBuildClientVersion != "1.0.60" {
+	if RecommendedBuildClientVersion != "2.0.15" {
 		t.Fatalf("recommended clientVersion = %q", RecommendedBuildClientVersion)
 	}
 	if build.ClientVersion != RecommendedBuildClientVersion {
 		t.Fatalf("clientVersion = %q", build.ClientVersion)
 	}
-	if RecommendedBuildUserAgent != "grok-shell/1.0.60 (linux; x86_64)" {
+	if RecommendedBuildUserAgent != "Cursor-CLI/unknown" {
 		t.Fatalf("recommended userAgent = %q", RecommendedBuildUserAgent)
 	}
 	if build.UserAgent != RecommendedBuildUserAgent {

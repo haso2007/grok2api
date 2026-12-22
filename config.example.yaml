@@ -123,23 +123,23 @@ audit:
   ledgerUnhealthyGrace: 10s
   ledgerQueueHighWatermarkPercent: 90
 
-# Grok Build egress quality guard is enabled by default; the sidecar starts with
-# docker compose up -d.
+# [按需启用] Grok Build 出口质量守护。仅配置后仍不会自动启动 sidecar；
+# 使用 docker compose --profile quality-guard up -d --build 启动。
 qualityGuard:
-  enabled: true
+  enabled: false
   # 主程序会自动创建并复用不可导出的内部探测身份，无需配置 Client Key。
   # 使用已验证会输出推理 Token 的 Build 模型时，内置恢复探针还会校验 reasoning Token。
   model: "grok-4.6"
-  mode: passive # passive | active | hybrid
+  mode: hybrid # passive | active | hybrid
   activeInterval: 30m
   passivePollInterval: 5s
   softTPS: 500
-  hardTPS: 2500
+  hardTPS: 1000
   consecutiveSoft: 2
   consecutiveErrors: 2
   quarantineDuration: 5m
   noAccountBackoff: 5m
-  minimumHealthyNodes: 1
+  minimumHealthyNodes: 3
   maxOutputTokens: 384
   failClosed: false
   minimumGenerationWindow: 1s
@@ -150,7 +150,8 @@ qualityGuard:
   nodeIDs: []
   rotatableNodeIDs: []
   # Optional request-path withhold/retry for thinking models.
-  # The child-compatible default intercepts missing-thinking Build streams.
+  # Recommended lab values are filled in; enabled and autoDisable stay false
+  # so stock installs do not intercept. Either switch enables detection.
   # Observe up to 30s for real reasoning evidence. A reasoning-item stub plus
   # enough visible output at the deadline is withheld (TUI dump after 30s),
   # not released as late ciphertext. Empty stub-only streams keep waiting.
@@ -159,11 +160,12 @@ qualityGuard:
   # stay held for classification, but a quality withhold never replays
   # account-bound state or side-effecting tools. Context compaction stays exempt.
   # Replay-safe missing-thinking requests try another account (up to
-  # maxAttempts). fail_closed returns 503 instead of the held body.
+  # maxAttempts). fail_closed returns 503 instead of the held body. Sidecar
+  # qualityGuard.enabled stays false until you start the quality-guard profile.
   # Non-empty encrypted_content stubs are not thinking. The ciphertext floor
   # is max(minEncryptedBytes, reasoning_tokens * encryptedBytesPerReasoningToken).
   requestRetry:
-    enabled: true
+    enabled: false
     maxAttempts: 6
     holdTimeout: 30s
     minOutputTokens: 8
@@ -181,3 +183,16 @@ qualityGuard:
     idleAccountCooldown: 15m
     minEncryptedBytes: 256
     encryptedBytesPerReasoningToken: 4
+    recovery:
+      enabled: false
+      interval: 30m
+      # Exponential withheld-probe backoff is capped at this interval.
+      maxInterval: 24h
+      passes: 2
+      batch: 10
+      clientKeyId: 0
+      model: "grok-4.7"
+    switchProbe:
+      enabled: true
+      verifiedTTL: 30m
+      timeout: 45s

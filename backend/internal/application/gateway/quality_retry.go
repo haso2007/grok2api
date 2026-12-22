@@ -252,7 +252,7 @@ func qualityHasDumpBill(sig QualityStreamSignals) bool {
 
 func qualityIsBurstDump(sig QualityStreamSignals, minOutput int64) bool {
 	_ = minOutput
-	if sig.HasReasoningDelta || sig.HasToolCall {
+	if sig.HasReasoningDelta {
 		return false
 	}
 	visible := sig.VisibleTokens
@@ -274,7 +274,7 @@ func qualityIsBurstDump(sig QualityStreamSignals, minOutput int64) bool {
 // token count is not a gate — vis<8 chat dumps were leaking on minOutput.
 func qualityIsFakeEncryptedDump(sig QualityStreamSignals, minOutput int64) bool {
 	_ = minOutput
-	if sig.HasReasoningDelta || sig.HasToolCall {
+	if sig.HasReasoningDelta {
 		return false
 	}
 	if !qualityFastFlush(sig, defaultFakeEncFlushMS) {

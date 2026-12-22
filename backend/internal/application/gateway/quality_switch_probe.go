@@ -220,13 +220,13 @@ func classifyQualitySwitchProbeResponse(statusCode int, body io.ReadCloser) (qua
 		if len(line) > 0 {
 			ObserveQualityChunk(&state, line)
 			signals := state.signals()
-			if signals.HasReasoningDelta {
+			if signals.HasReasoningDelta || signals.ReasoningTokens > 0 || qualityMeetsEncryptedFloor(signals) {
 				return qualitySwitchProbePass, nil
 			}
-			if signals.VisibleTokens > 0 || signals.ToolOutput {
+			if state.completed {
 				return qualitySwitchProbeWithheld, nil
 			}
-			if state.completed {
+			if !signals.ReasoningStarted && (signals.VisibleTokens > 0 || signals.ToolOutput) {
 				return qualitySwitchProbeWithheld, nil
 			}
 			if state.terminal {

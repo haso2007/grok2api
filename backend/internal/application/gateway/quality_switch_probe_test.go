@@ -98,6 +98,14 @@ func TestClassifyQualitySwitchProbeResponse(t *testing.T) {
 			want: qualitySwitchProbePass,
 		},
 		{
+			name:       "encrypted reasoning with completed usage",
+			statusCode: http.StatusOK,
+			body: `data: {"type":"response.output_item.added","item":{"type":"reasoning"}}` + "\n\n" +
+				`data: {"type":"response.output_text.delta","delta":"answer"}` + "\n\n" +
+				`data: {"type":"response.completed","response":{"id":"done","usage":{"output_tokens":138,"output_tokens_details":{"reasoning_tokens":127}}}}` + "\n\n",
+			want: qualitySwitchProbePass,
+		},
+		{
 			name:       "visible output first",
 			statusCode: http.StatusOK,
 			body:       `data: {"type":"response.output_text.delta","delta":"answer"}` + "\n\n",

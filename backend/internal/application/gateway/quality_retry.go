@@ -343,6 +343,13 @@ func ClassifyQualityHold(sig QualityStreamSignals, minOutput int64) QualityVerdi
 			if sig.HasReasoningDelta {
 				return QualityDeliver
 			}
+			if (sig.HasThinking || sig.EncryptedBytes > 0) &&
+				sig.VisibleTokens >= minOutput &&
+				sig.FirstVisible &&
+				sig.VisibleFlushMS >= defaultFakeEncFlushMS &&
+				!qualityIsDump(sig, minOutput) {
+				return QualityDeliver
+			}
 			return QualityWait
 		}
 
